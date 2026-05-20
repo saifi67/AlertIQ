@@ -5,6 +5,8 @@
  */
 
 import { createEmergencyDispatch } from '@/services/api/emergencyApi';
+import { promptWithSchema } from '@/services/api/geminiApi';
+import { Type } from '@google/genai';
 import type {
   ActionPlan,
   CrisisEvent,
@@ -18,7 +20,79 @@ import type {
   AgentTraceStep,
 } from './types';
 
-// ─── Metrics Generation ──────────────────────────────────────────
+// ─── Gemini Schema ───────────────────────────────────────────────
+
+const simResultSchema = {
+  type: Type.OBJECT,
+  properties: {
+    responseTimeMinutes: { type: Type.INTEGER },
+    populationProtected: { type: Type.INTEGER },
+    roadsCleared: { type: Type.INTEGER },
+    emergencyUnitsDeployed: { type: Type.INTEGER },
+    estimatedDamagePrevented: { type: Type.STRING },
+    casualtiesAverted: { type: Type.INTEGER },
+    overallEffectiveness: { type: Type.INTEGER },
+    beforeAfterScenarios: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          metric: { type: Type.STRING },
+          before: { type: Type.STRING },
+          after: { type: Type.STRING },
+          improvement: { type: Type.STRING },
+          icon: { type: Type.STRING }
+        },
+        required: ['metric', 'before', 'after', 'improvement', 'icon']
+      }
+    },
+    simulatedAlerts: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          type: { type: Type.STRING },
+          message: { type: Type.STRING },
+          messageUrdu: { type: Type.STRING },
+          targetArea: { type: Type.STRING },
+          recipientCount: { type: Type.INTEGER }
+        },
+        required: ['type', 'message', 'messageUrdu', 'targetArea', 'recipientCount']
+      }
+    },
+    timeline: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          agentName: { type: Type.STRING },
+          action: { type: Type.STRING },
+          detail: { type: Type.STRING },
+          status: { type: Type.STRING }
+        },
+        required: ['agentName', 'action', 'detail', 'status']
+      }
+    },
+    overallScore: { type: Type.INTEGER },
+    summary: { type: Type.STRING }
+  },
+  required: [
+    'responseTimeMinutes',
+    'populationProtected',
+    'roadsCleared',
+    'emergencyUnitsDeployed',
+    'estimatedDamagePrevented',
+    'casualtiesAverted',
+    'overallEffectiveness',
+    'beforeAfterScenarios',
+    'simulatedAlerts',
+    'timeline',
+    'overallScore',
+    'summary'
+  ]
+};
+
+// ─── Metrics Generation (Fallback) ───────────────────────────────
 
 function generateMetrics(crisis: CrisisEvent, plan: ActionPlan): OutcomeMetrics {
   const actionCount = plan.actions.length;
@@ -71,7 +145,7 @@ function generateMetrics(crisis: CrisisEvent, plan: ActionPlan): OutcomeMetrics 
   };
 }
 
-// ─── Before/After Scenarios ───────────────────────────────────────
+// ─── Before/After Scenarios (Fallback) ────────────────────────────
 
 function generateBeforeAfter(crisis: CrisisEvent, metrics: OutcomeMetrics): BeforeAfterScenario[] {
   const scenarios: BeforeAfterScenario[] = [
@@ -122,7 +196,7 @@ function generateBeforeAfter(crisis: CrisisEvent, metrics: OutcomeMetrics): Befo
   return scenarios;
 }
 
-// ─── Timeline Generation ─────────────────────────────────────────
+// ─── Timeline Generation (Fallback) ──────────────────────────────
 
 function generateTimeline(plan: ActionPlan): SimulationTimelineStep[] {
   const now = new Date();
@@ -193,7 +267,7 @@ function generateTimeline(plan: ActionPlan): SimulationTimelineStep[] {
   return steps;
 }
 
-// ─── Alert Generation ─────────────────────────────────────────────
+// ─── Alert Generation (Fallback) ─────────────────────────────────
 
 function generateAlerts(crisis: CrisisEvent): SimulatedAlert[] {
   const now = new Date();
@@ -302,49 +376,114 @@ export class SimulationAgent {
       `${plan.totalActions} actions to simulate`,
       0,
       undefined,
-      `Beginning simulation of ${plan.totalActions} response actions for ${crisis.type} crisis. Estimating outcomes and generating metrics.`,
+      `Beginning AI-driven simulation of ${plan.totalActions} response actions for ${crisis.type} crisis.`,
     );
 
-    // Step 1: Generate outcome metrics
-    const metricsStart = Date.now();
-    const metrics = generateMetrics(crisis, plan);
+    // Call Gemini to simulate situation-specific metrics, alerts, and timeline
+    let geminiSim: any = null;
+    const promptStart = Date.now();
+    try {
+      const prompt = `You are a crisis response simulation engine for Islamabad/Rawalpindi, Pakistan.
+Analyze the following crisis and the proposed response action plan:
 
-    this.addTraceStep(
-      'metrics_calculated',
-      `Crisis severity: ${crisis.severity}, Actions: ${plan.totalActions}`,
-      `Effectiveness: ${metrics.overallEffectiveness}%, Response time: ${metrics.responseTimeMinutes}min, Pop. protected: ${metrics.populationProtected.toLocaleString()}`,
-      Date.now() - metricsStart,
-      undefined,
-      `Outcome metrics calculated. Overall effectiveness: ${metrics.overallEffectiveness}%. Estimated ${metrics.estimatedDamagePrevented} in damage prevented and ${metrics.casualtiesAverted} casualties averted.`,
-    );
+CRISIS:
+- Type: ${crisis.type}
+- Title: ${crisis.title}
+- Description: ${crisis.description}
+- Severity: ${crisis.severity}
+- Location: ${crisis.location.name} (Latitude: ${crisis.location.latitude}, Longitude: ${crisis.location.longitude})
+- Sectors Affected: ${crisis.affectedArea.sectors.join(', ')}
+- Estimated Population: ${crisis.affectedArea.estimatedPopulation}
 
-    // Step 2: Generate before/after scenarios
-    const scenarioStart = Date.now();
-    const beforeAfter = generateBeforeAfter(crisis, metrics);
+RESPONSE PLAN:
+${JSON.stringify(plan.actions.map(a => ({
+  category: a.category,
+  title: a.title,
+  description: a.description,
+  priority: a.priority,
+  assignedTo: a.assignedTo,
+  target: a.target
+})), null, 2)}
 
-    this.addTraceStep(
-      'scenarios_generated',
-      `Generating ${beforeAfter.length} before/after comparisons`,
-      beforeAfter.map((s) => `${s.metric}: ${s.improvement}`).join('; '),
-      Date.now() - scenarioStart,
-      undefined,
-      `Generated ${beforeAfter.length} comparative scenarios showing improvement across response time, population coverage, road network, emergency units, damage prevention, and casualties.`,
-    );
+Simulate the execution of these actions in real-time. Calculate:
+1. Outcome metrics (responseTimeMinutes, populationProtected, roadsCleared, emergencyUnitsDeployed, estimatedDamagePrevented in PKR Crores, casualtiesAverted, overallEffectiveness out of 100).
+2. Exactly six before vs after scenarios comparing "No Action" (pre-fed baseline) to "Coordinated CIRO response" using icons matching Ionicons names (e.g. 'time', 'people', 'car', 'medkit', 'cash', 'heart').
+3. Simulated alerts (SMS, push, siren, or broadcast) sent to citizens with bilingual English and Urdu messages.
+4. An execution timeline (array of steps with 'agentName', 'action', 'detail', 'status' as 'completed' | 'in_progress').
+5. An overall score (0-100) and a comprehensive summary paragraph detailing the simulation results and citizen responses.
+Use realistic Pakistani locations, Urdu translations, and agency roles. Make it extremely realistic and situation-specific.`;
 
-    // Step 3: Generate timeline
-    const timelineStart = Date.now();
-    const timeline = generateTimeline(plan);
+      geminiSim = await promptWithSchema<any>(prompt, simResultSchema);
+      
+      this.addTraceStep(
+        'gemini_simulation_success',
+        `Prompted Gemini for full crisis simulation`,
+        `Successfully simulated metrics, alerts, and timeline via Gemini. Score: ${geminiSim.overallScore}%`,
+        Date.now() - promptStart,
+        2500, // Estimated tokens used
+        `Gemini has successfully completed the simulation for the crisis. Computed overall score: ${geminiSim.overallScore}%. Summary: ${geminiSim.summary}`
+      );
+    } catch (e) {
+      this.addTraceStep(
+        'gemini_simulation_failed',
+        `Error prompting Gemini: ${e instanceof Error ? e.message : String(e)}`,
+        'Falling back to rule-based simulation engine',
+        Date.now() - promptStart,
+        0,
+        'Gemini model was unavailable or timed out. Initiating deterministic rules engines for metrics and timeline creation.'
+      );
+    }
 
-    this.addTraceStep(
-      'timeline_generated',
-      `Generating execution timeline`,
-      `${timeline.length} steps in timeline`,
-      Date.now() - timelineStart,
-      undefined,
-      `Execution timeline created with ${timeline.length} steps spanning from pipeline initiation to completion.`,
-    );
+    // Parse metrics
+    const metrics: OutcomeMetrics = geminiSim ? {
+      responseTimeMinutes: geminiSim.responseTimeMinutes,
+      populationProtected: geminiSim.populationProtected,
+      roadsCleared: geminiSim.roadsCleared,
+      emergencyUnitsDeployed: geminiSim.emergencyUnitsDeployed,
+      estimatedDamagePrevented: geminiSim.estimatedDamagePrevented,
+      casualtiesAverted: geminiSim.casualtiesAverted,
+      overallEffectiveness: geminiSim.overallEffectiveness,
+    } : generateMetrics(crisis, plan);
 
-    // Step 4: Generate emergency tickets
+    // Parse before/after
+    const beforeAfter: BeforeAfterScenario[] = geminiSim ? geminiSim.beforeAfterScenarios : generateBeforeAfter(crisis, metrics);
+
+    // Parse timeline
+    const timeline: SimulationTimelineStep[] = [];
+    const now = new Date();
+    if (geminiSim && Array.isArray(geminiSim.timeline)) {
+      geminiSim.timeline.forEach((step: any, idx: number) => {
+        timeline.push({
+          timestamp: new Date(now.getTime() + idx * 60000).toISOString(),
+          agentName: step.agentName || 'simulation',
+          action: step.action || 'Action Executed',
+          detail: step.detail || '',
+          status: step.status || 'completed',
+        });
+      });
+    } else {
+      timeline.push(...generateTimeline(plan));
+    }
+
+    // Parse alerts
+    const alerts: SimulatedAlert[] = [];
+    if (geminiSim && Array.isArray(geminiSim.simulatedAlerts)) {
+      geminiSim.simulatedAlerts.forEach((alert: any, idx: number) => {
+        alerts.push({
+          id: `alert-sim-${crisis.id}-${idx + 1}`,
+          type: alert.type || 'sms',
+          message: alert.message || '',
+          messageUrdu: alert.messageUrdu || '',
+          targetArea: alert.targetArea || crisis.location.name || 'Islamabad',
+          recipientCount: alert.recipientCount || 0,
+          sentAt: new Date(now.getTime() + idx * 120000).toISOString(),
+        });
+      });
+    } else {
+      alerts.push(...generateAlerts(crisis));
+    }
+
+    // Emergency Tickets
     const ticketStart = Date.now();
     let tickets: EmergencyTicket[] = [];
     try {
@@ -364,24 +503,10 @@ export class SimulationAgent {
       `${tickets.length} Rescue 1122 tickets created`,
       Date.now() - ticketStart,
       undefined,
-      `Generated ${tickets.length} realistic Rescue 1122-style dispatch tickets with unit assignments, ETAs, and call logs.`,
+      `Generated ${tickets.length} Rescue 1122-style dispatch tickets for localized unit assignments.`
     );
 
-    // Step 5: Generate alerts
-    const alertStart = Date.now();
-    const alerts = generateAlerts(crisis);
-
-    this.addTraceStep(
-      'alerts_generated',
-      `Generating simulated public alerts`,
-      `${alerts.length} alerts (SMS: ${alerts.filter((a) => a.type === 'sms').length}, Push: ${alerts.filter((a) => a.type === 'push').length}, Siren: ${alerts.filter((a) => a.type === 'siren').length}, Broadcast: ${alerts.filter((a) => a.type === 'broadcast').length})`,
-      Date.now() - alertStart,
-      undefined,
-      `Created ${alerts.length} simulated public alerts in English and Urdu targeting ${alerts.reduce((sum, a) => sum + a.recipientCount, 0).toLocaleString()} recipients.`,
-    );
-
-    // Step 6: Calculate overall score
-    const overallScore = Math.round(
+    const overallScore = geminiSim ? geminiSim.overallScore : Math.round(
       metrics.overallEffectiveness * 0.4 +
         (Math.min(plan.totalActions, 10) / 10) * 100 * 0.2 +
         (tickets.length > 0 ? 80 : 40) * 0.2 +
@@ -391,8 +516,7 @@ export class SimulationAgent {
     const completedAt = new Date().toISOString();
     const totalDuration = Date.now() - this.startTime;
 
-    // Build summary
-    const summary = `Simulation of ${crisis.type} crisis response completed with ${overallScore}% effectiveness score. ${plan.totalActions} actions executed across ${new Set(plan.actions.map((a) => a.category)).size} categories. ${metrics.emergencyUnitsDeployed} emergency units deployed with ${metrics.responseTimeMinutes}-minute average response time. Estimated ${metrics.estimatedDamagePrevented} in damage prevented and ${metrics.casualtiesAverted} casualties averted. ${tickets.length} emergency tickets generated, ${alerts.length} public alerts sent to ${alerts.reduce((sum, a) => sum + a.recipientCount, 0).toLocaleString()} recipients.`;
+    const summary = geminiSim ? geminiSim.summary : `Simulation of ${crisis.type} crisis response completed with ${overallScore}% effectiveness score. ${plan.totalActions} actions executed across ${new Set(plan.actions.map((a) => a.category)).size} categories. ${metrics.emergencyUnitsDeployed} emergency units deployed with ${metrics.responseTimeMinutes}-minute average response time. Estimated ${metrics.estimatedDamagePrevented} in damage prevented and ${metrics.casualtiesAverted} casualties averted. ${tickets.length} emergency tickets generated, ${alerts.length} public alerts sent.`;
 
     this.addTraceStep(
       'simulation_complete',

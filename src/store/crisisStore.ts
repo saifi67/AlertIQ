@@ -4,19 +4,21 @@
  */
 
 import { create } from 'zustand';
-import type { CrisisEvent, SimulationResult } from '@/services/agents/types';
+import type { CrisisEvent, SimulationResult, ActionPlan } from '@/services/agents/types';
 
 interface CrisisState {
   // ─── State ────────────────────────────────────────────────
   activeCrises: CrisisEvent[];
   selectedCrisis: CrisisEvent | null;
   simulationResults: Record<string, SimulationResult>; // keyed by crisisId
+  actionPlans: Record<string, ActionPlan>; // keyed by crisisId
 
   // ─── Actions ──────────────────────────────────────────────
   addCrisis: (crisis: CrisisEvent) => void;
   selectCrisis: (crisis: CrisisEvent | null) => void;
   updateCrisis: (id: string, updates: Partial<CrisisEvent>) => void;
   removeCrisis: (id: string) => void;
+  setActionPlan: (crisisId: string, plan: ActionPlan) => void;
   setSimulationResult: (crisisId: string, result: SimulationResult) => void;
   clearAll: () => void;
 }
@@ -26,6 +28,7 @@ export const useCrisisStore = create<CrisisState>((set, get) => ({
   activeCrises: [],
   selectedCrisis: null,
   simulationResults: {},
+  actionPlans: {},
 
   // ─── Actions ────────────────────────────────────────────────
 
@@ -70,6 +73,14 @@ export const useCrisisStore = create<CrisisState>((set, get) => ({
       selectedCrisis: state.selectedCrisis?.id === id ? null : state.selectedCrisis,
     })),
 
+  setActionPlan: (crisisId, plan) =>
+    set((state) => ({
+      actionPlans: {
+        ...state.actionPlans,
+        [crisisId]: plan,
+      },
+    })),
+
   setSimulationResult: (crisisId, result) =>
     set((state) => ({
       simulationResults: {
@@ -83,5 +94,6 @@ export const useCrisisStore = create<CrisisState>((set, get) => ({
       activeCrises: [],
       selectedCrisis: null,
       simulationResults: {},
+      actionPlans: {},
     }),
 }));

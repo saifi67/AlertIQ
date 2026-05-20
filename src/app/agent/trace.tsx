@@ -11,6 +11,7 @@ import {
   Platform,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTheme } from '@/hooks/useTheme';
 import {
   BorderRadius,
@@ -18,6 +19,8 @@ import {
   FontWeights,
   Spacing,
 } from '@/constants/theme';
+import { AgentInfo } from '@/constants/crisisTypes';
+import { useAgentStore } from '@/store/agentStore';
 
 const FULL_TRACE = {
   pipelineId: 'PLN-2024-0517-001',
@@ -169,86 +172,136 @@ const actionColors: Record<string, string> = {
 
 export default function AgentTraceScreen() {
   const { colors } = useTheme();
+  const traces = useAgentStore((state) => state.traces);
+
+  let displayTrace = FULL_TRACE;
+
+  if (traces.length > 0) {
+    const totalMs = traces.reduce((acc, t) => acc + (t.totalDurationMs || 0), 0);
+    const totalDurationStr = `${(totalMs / 1000).toFixed(1)}s`;
+    
+    const startVal = traces[0]?.startedAt;
+    const endVal = traces[traces.length - 1]?.completedAt;
+    const startedAtTime = startVal ? new Date(startVal as any).toLocaleTimeString() : '--:--:--';
+    const completedAtTime = endVal ? new Date(endVal as any).toLocaleTimeString() : '--:--:--';
+
+    const mappedAgents = traces.map((trace) => {
+      const info = AgentInfo[trace.agentName] || AgentInfo.orchestrator;
+      const durationStr = trace.totalDurationMs ? `${(trace.totalDurationMs / 1000).toFixed(1)}s` : '0s';
+      
+      const mappedSteps = trace.steps.map((step, idx) => {
+        const stepTime = step.timestamp ? new Date(step.timestamp as any).toLocaleTimeString() : '--:--:--';
+        return {
+          step: step.step || (idx + 1),
+          action: step.action.toUpperCase(),
+          title: step.title || `${step.action} execution`,
+          input: step.input,
+          output: step.output,
+          timestamp: stepTime,
+        };
+      });
+
+      return {
+        name: info.label,
+        icon: info.icon,
+        color: info.color,
+        duration: durationStr,
+        tokensUsed: trace.totalTokensUsed || 0,
+        steps: mappedSteps,
+      };
+    });
+
+    displayTrace = {
+      pipelineId: traces[0]?.pipelineId || 'PLN-DYN-001',
+      startedAt: startedAtTime,
+      completedAt: completedAtTime,
+      totalDuration: totalDurationStr,
+      model: 'Gemini Flash 1.5',
+      agents: mappedAgents,
+    };
+  }
 
   return (
-    <ScrollView
-      style={[styles.container, { backgroundColor: colors.background }]}
-      showsVerticalScrollIndicator={false}
-    >
-      {/* Pipeline Info */}
-      <View style={[styles.pipelineCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-        <View style={styles.pipelineRow}>
-          <Text style={[styles.pipelineId, { color: colors.primary }]}>{FULL_TRACE.pipelineId}</Text>
-          <Text style={[styles.pipelineDuration, { color: '#10B981' }]}>
-            ✓ {FULL_TRACE.totalDuration}
-          </Text>
-        </View>
-        <View style={styles.pipelineMeta}>
-          <Text style={[styles.metaText, { color: colors.textMuted }]}>
-            {FULL_TRACE.startedAt} → {FULL_TRACE.completedAt}
-          </Text>
-          <Text style={[styles.metaText, { color: colors.textMuted }]}>
-            Model: {FULL_TRACE.model}
-          </Text>
-        </View>
-      </View>
-
-      {/* Agent Traces */}
-      {FULL_TRACE.agents.map((agent) => (
-        <View key={agent.name} style={[styles.agentCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-          <View style={styles.agentHeader}>
-            <View style={[styles.agentIcon, { backgroundColor: agent.color + '20' }]}>
-              <Ionicons name={agent.icon as any} size={20} color={agent.color} />
-            </View>
-            <View style={styles.agentInfo}>
-              <Text style={[styles.agentName, { color: colors.textPrimary }]}>{agent.name}</Text>
-              <Text style={[styles.agentMeta, { color: colors.textMuted }]}>
-                Duration: {agent.duration} • Tokens: {agent.tokensUsed}
-              </Text>
-            </View>
+    <SafeAreaView style={{ flex: 1 }} edges={['bottom', 'left', 'right']}>
+      <ScrollView
+        style={[styles.container, { backgroundColor: colors.background }]}
+        showsVerticalScrollIndicator={false}
+      >
+        {/* Pipeline Info */}
+        <View style={[styles.pipelineCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <View style={styles.pipelineRow}>
+            <Text style={[styles.pipelineId, { color: colors.primary }]}>{displayTrace.pipelineId}</Text>
+            <Text style={[styles.pipelineDuration, { color: '#10B981' }]}>
+              ✓ {displayTrace.totalDuration}
+            </Text>
           </View>
+          <View style={styles.pipelineMeta}>
+            <Text style={[styles.metaText, { color: colors.textMuted }]}>
+              {displayTrace.startedAt} → {displayTrace.completedAt}
+            </Text>
+            <Text style={[styles.metaText, { color: colors.textMuted }]}>
+              Model: {displayTrace.model}
+            </Text>
+          </View>
+        </View>
 
-          {/* Steps */}
-          {agent.steps.map((step, i) => (
-            <View key={i} style={styles.stepContainer}>
-              <View style={styles.stepTimeline}>
-                <View style={[styles.stepNumber, { backgroundColor: (actionColors[step.action] || '#6B7280') + '20' }]}>
-                  <Text style={[styles.stepNumText, { color: actionColors[step.action] || '#6B7280' }]}>
-                    {step.step}
-                  </Text>
-                </View>
-                {i < agent.steps.length - 1 && (
-                  <View style={[styles.stepLine, { backgroundColor: colors.border }]} />
-                )}
+        {/* Agent Traces */}
+        {displayTrace.agents.map((agent) => (
+          <View key={agent.name} style={[styles.agentCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+            <View style={styles.agentHeader}>
+              <View style={[styles.agentIcon, { backgroundColor: agent.color + '20' }]}>
+                <Ionicons name={agent.icon as any} size={20} color={agent.color} />
               </View>
-              <View style={styles.stepContent}>
-                <View style={styles.stepHeader}>
-                  <View style={[styles.actionBadge, { backgroundColor: (actionColors[step.action] || '#6B7280') + '15' }]}>
-                    <Text style={[styles.actionText, { color: actionColors[step.action] || '#6B7280' }]}>
-                      {step.action}
+              <View style={styles.agentInfo}>
+                <Text style={[styles.agentName, { color: colors.textPrimary }]}>{agent.name}</Text>
+                <Text style={[styles.agentMeta, { color: colors.textMuted }]}>
+                  Duration: {agent.duration} • Tokens: {agent.tokensUsed}
+                </Text>
+              </View>
+            </View>
+
+            {/* Steps */}
+            {agent.steps.map((step, i) => (
+              <View key={i} style={styles.stepContainer}>
+                <View style={styles.stepTimeline}>
+                  <View style={[styles.stepNumber, { backgroundColor: (actionColors[step.action] || '#6B7280') + '20' }]}>
+                    <Text style={[styles.stepNumText, { color: actionColors[step.action] || '#6B7280' }]}>
+                      {step.step}
                     </Text>
                   </View>
-                  <Text style={[styles.stepTimestamp, { color: colors.textMuted }]}>
-                    {step.timestamp}
-                  </Text>
+                  {i < agent.steps.length - 1 && (
+                    <View style={[styles.stepLine, { backgroundColor: colors.border }]} />
+                  )}
                 </View>
-                <Text style={[styles.stepTitle, { color: colors.textPrimary }]}>{step.title}</Text>
-                <View style={[styles.ioBox, { backgroundColor: colors.surfaceElevated }]}>
-                  <Text style={[styles.ioLabel, { color: colors.textMuted }]}>INPUT</Text>
-                  <Text style={[styles.ioText, { color: colors.textSecondary }]}>{step.input}</Text>
-                </View>
-                <View style={[styles.ioBox, { backgroundColor: '#10B98108' }]}>
-                  <Text style={[styles.ioLabel, { color: '#10B981' }]}>OUTPUT</Text>
-                  <Text style={[styles.ioText, { color: colors.textPrimary }]}>{step.output}</Text>
+                <View style={styles.stepContent}>
+                  <View style={styles.stepHeader}>
+                    <View style={[styles.actionBadge, { backgroundColor: (actionColors[step.action] || '#6B7280') + '15' }]}>
+                      <Text style={[styles.actionText, { color: actionColors[step.action] || '#6B7280' }]}>
+                        {step.action}
+                      </Text>
+                    </View>
+                    <Text style={[styles.stepTimestamp, { color: colors.textMuted }]}>
+                      {step.timestamp}
+                    </Text>
+                  </View>
+                  <Text style={[styles.stepTitle, { color: colors.textPrimary }]}>{step.title}</Text>
+                  <View style={[styles.ioBox, { backgroundColor: colors.surfaceElevated }]}>
+                    <Text style={[styles.ioLabel, { color: colors.textMuted }]}>INPUT</Text>
+                    <Text style={[styles.ioText, { color: colors.textSecondary }]}>{step.input}</Text>
+                  </View>
+                  <View style={[styles.ioBox, { backgroundColor: '#10B98108' }]}>
+                    <Text style={[styles.ioLabel, { color: '#10B981' }]}>OUTPUT</Text>
+                    <Text style={[styles.ioText, { color: colors.textPrimary }]}>{step.output}</Text>
+                  </View>
                 </View>
               </View>
-            </View>
-          ))}
-        </View>
-      ))}
+            ))}
+          </View>
+        ))}
 
-      <View style={{ height: 40 }} />
-    </ScrollView>
+        <View style={{ height: 40 }} />
+      </ScrollView>
+    </SafeAreaView>
   );
 }
 

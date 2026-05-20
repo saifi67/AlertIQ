@@ -9,6 +9,7 @@ import { Platform, StyleSheet, View, Text } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '@/hooks/useTheme';
 import { BorderRadius, FontSizes, Spacing } from '@/constants/theme';
+import { useAuthStore } from '@/store/authStore';
 
 function TabBarIcon({ name, color, focused, badgeCount }: {
   name: React.ComponentProps<typeof Ionicons>['name'];
@@ -38,6 +39,8 @@ function TabBarIcon({ name, color, focused, badgeCount }: {
 
 export default function TabLayout() {
   const { colors, isDark } = useTheme();
+  const profile = useAuthStore((state) => state.profile);
+  const isCitizen = profile?.role === 'citizen';
 
   return (
     <Tabs
@@ -65,6 +68,7 @@ export default function TabLayout() {
         name="index"
         options={{
           title: 'Dashboard',
+          href: isCitizen ? null : '/',
           tabBarIcon: ({ color, focused }) => (
             <TabBarIcon name={focused ? 'shield' : 'shield-outline'} color={color} focused={focused} />
           ),
@@ -92,6 +96,7 @@ export default function TabLayout() {
         name="agents"
         options={{
           title: 'Agents',
+          href: isCitizen ? null : '/agents',
           tabBarIcon: ({ color, focused }) => (
             <TabBarIcon name={focused ? 'git-network' : 'git-network-outline'} color={color} focused={focused} />
           ),

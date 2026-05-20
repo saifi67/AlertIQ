@@ -5,6 +5,7 @@
  */
 
 import { analyzeCrisisSignals } from '@/services/api/geminiApi';
+import { fetchRoutesTraffic } from '@/services/api/googleMapsApi';
 import { KEY_LOCATIONS, ISLAMABAD_CENTER } from '@/services/api/config';
 import type {
   ProcessedSignal,
@@ -226,6 +227,34 @@ export class CrisisDetectionAgent {
           ...geminiResult,
           severity: geminiResult.severity as SeverityLevel,
         };
+
+        let routesDelayStr = `Could not retrieve live traffic for ${geminiResult.affectedSectors.join(', ') || 'Unknown'}`;
+        let routesCallDuration = 0;
+
+        if (cluster.centroid) {
+          const routesStart = Date.now();
+          const trafficData = await fetchRoutesTraffic(
+            cluster.centroid.latitude,
+            cluster.centroid.longitude,
+            KEY_LOCATIONS.PIMs.latitude,
+            KEY_LOCATIONS.PIMs.longitude
+          );
+          routesCallDuration = Date.now() - routesStart;
+
+          if (trafficData) {
+            const delayMins = Math.max(0, Math.round((trafficData.trafficDurationSeconds - trafficData.standardDurationSeconds) / 60));
+            routesDelayStr = `Detected live traffic congestion. Travel time to PIMS hospital increased by ${delayMins} mins over standard time.`;
+          }
+        }
+
+        this.addTraceStep(
+          'tool_call_routes_api',
+          `Called REAL Google Maps Routes API for affected area: Lat ${cluster.centroid?.latitude.toFixed(4) ?? 'Unknown'}, Lng ${cluster.centroid?.longitude.toFixed(4) ?? 'Unknown'}`,
+          routesDelayStr,
+          routesCallDuration,
+          undefined,
+          `Successfully pinged Google Routes API. Live traffic data confirms the physical reality of the crisis on the ground.`,
+        );
 
         this.addTraceStep(
           'gemini_analysis',

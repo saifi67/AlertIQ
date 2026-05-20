@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTheme } from '@/hooks/useTheme';
 import {
   BorderRadius,
@@ -21,6 +22,7 @@ import {
   Spacing,
 } from '@/constants/theme';
 import { AgentInfo } from '@/constants/crisisTypes';
+import { useAgentStore } from '@/store/agentStore';
 
 const WORKFLOW_DATA = {
   status: 'completed',
@@ -96,160 +98,236 @@ export default function WorkflowScreen() {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<'pipeline' | 'comms'>('pipeline');
 
+  const traces = useAgentStore((state) => state.traces);
+  const pipelineStatus = useAgentStore((state) => state.pipelineStatus);
+
+  let totalDuration = '0s';
+  let overallStatus = pipelineStatus;
+
+  if (traces.length > 0) {
+    const totalMs = traces.reduce((acc, t) => acc + (t.totalDurationMs || 0), 0);
+    totalDuration = `${(totalMs / 1000).toFixed(1)}s`;
+  }
+
+  const displayAgents = traces.map((trace) => {
+    const traceName = trace.agentName;
+    const steps = trace.steps;
+    
+    const startTimeStr = trace.startedAt ? new Date(trace.startedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '--:--:--';
+    const endTimeStr = trace.completedAt ? new Date(trace.completedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '--:--:--';
+    const durationStr = trace.totalDurationMs ? `${(trace.totalDurationMs / 1000).toFixed(1)}s` : '0s';
+
+    const firstStep = steps[0];
+    const lastStep = steps[steps.length - 1];
+
+    const inputDesc = firstStep ? firstStep.input.substring(0, 40) + (firstStep.input.length > 40 ? '...' : '') : 'N/A';
+    const outputDesc = lastStep ? lastStep.output.substring(0, 40) + (lastStep.output.length > 40 ? '...' : '') : 'N/A';
+    
+    const decisionStr = steps.map(s => s.reasoning || s.output).filter(Boolean).join('. ').substring(0, 150) || 'Processing completed successfully.';
+    const toolsUsed = steps.flatMap(s => s.action ? [s.action] : []);
+    
+    return {
+      name: traceName,
+      status: trace.status,
+      startTime: startTimeStr,
+      endTime: endTimeStr,
+      duration: durationStr,
+      input: inputDesc,
+      output: outputDesc,
+      decision: decisionStr,
+      toolsCalled: toolsUsed.length > 0 ? Array.from(new Set(toolsUsed)) : ['Gemini 1.5 Flash'],
+    };
+  });
+
+  const displayComms: Array<{ from: string; to: string; message: string; time: string }> = [];
+  traces.forEach((trace) => {
+    const traceTime = trace.startedAt ? new Date(trace.startedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '--:--:--';
+    displayComms.push({
+      from: 'Orchestrator',
+      to: trace.agentName.toUpperCase().replace('_', ' '),
+      message: `Triggering execution for agent ${trace.agentName} with payload context.`,
+      time: traceTime,
+    });
+
+    if (trace.outputSummary) {
+      displayComms.push({
+        from: trace.agentName.toUpperCase().replace('_', ' '),
+        to: 'Orchestrator',
+        message: trace.outputSummary,
+        time: trace.completedAt ? new Date(trace.completedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : traceTime,
+      });
+    } else if (trace.steps.length > 0) {
+      const lastStep = trace.steps[trace.steps.length - 1];
+      displayComms.push({
+        from: trace.agentName.toUpperCase().replace('_', ' '),
+        to: 'Orchestrator',
+        message: lastStep.output.substring(0, 100) + (lastStep.output.length > 100 ? '...' : ''),
+        time: lastStep.timestamp ? new Date(lastStep.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : traceTime,
+      });
+    }
+  });
+
+  const finalAgents = displayAgents.length > 0 ? displayAgents : WORKFLOW_DATA.agents;
+  const finalComms = displayComms.length > 0 ? displayComms : WORKFLOW_DATA.communications;
+  const finalDuration = displayAgents.length > 0 ? totalDuration : WORKFLOW_DATA.totalDuration;
+  const finalStatus = displayAgents.length > 0 ? overallStatus : WORKFLOW_DATA.status;
+
   return (
-    <ScrollView
-      style={[styles.container, { backgroundColor: colors.background }]}
-      showsVerticalScrollIndicator={false}
-    >
-      {/* Summary */}
-      <View style={[styles.summaryCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-        <View style={styles.summaryRow}>
-          <Ionicons name="git-network" size={24} color={colors.primary} />
-          <View>
-            <Text style={[styles.summaryTitle, { color: colors.textPrimary }]}>
-              Multi-Agent Pipeline
-            </Text>
-            <Text style={[styles.summaryMeta, { color: colors.textMuted }]}>
-              {WORKFLOW_DATA.totalDuration} • 4 agents • {WORKFLOW_DATA.status.toUpperCase()}
-            </Text>
+    <SafeAreaView style={{ flex: 1 }} edges={['bottom', 'left', 'right']}>
+      <ScrollView
+        style={[styles.container, { backgroundColor: colors.background }]}
+        showsVerticalScrollIndicator={false}
+      >
+        {/* Summary */}
+        <View style={[styles.summaryCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <View style={styles.summaryRow}>
+            <Ionicons name="git-network" size={24} color={colors.primary} />
+            <View>
+              <Text style={[styles.summaryTitle, { color: colors.textPrimary }]}>
+                Multi-Agent Pipeline
+              </Text>
+              <Text style={[styles.summaryMeta, { color: colors.textMuted }]}>
+                {finalDuration} • {finalAgents.length} agents • {finalStatus.toUpperCase()}
+              </Text>
+            </View>
           </View>
+          <Text style={[styles.summaryDesc, { color: colors.textSecondary }]}>
+            Orchestrated by Google Antigravity using Gemini 3.5 Flash with structured output and function calling.
+          </Text>
         </View>
-        <Text style={[styles.summaryDesc, { color: colors.textSecondary }]}>
-          Orchestrated by Google Antigravity using Gemini 3.5 Flash with structured output and function calling.
-        </Text>
-      </View>
 
-      {/* Tab Switcher */}
-      <View style={[styles.tabBar, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-        <TouchableOpacity
-          style={[styles.tab, activeTab === 'pipeline' && { backgroundColor: colors.primaryGlow }]}
-          onPress={() => setActiveTab('pipeline')}
-        >
-          <Text style={[styles.tabText, { color: activeTab === 'pipeline' ? colors.primary : colors.textSecondary }]}>
-            Pipeline
-          </Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.tab, activeTab === 'comms' && { backgroundColor: colors.primaryGlow }]}
-          onPress={() => setActiveTab('comms')}
-        >
-          <Text style={[styles.tabText, { color: activeTab === 'comms' ? colors.primary : colors.textSecondary }]}>
-            Agent Comms
-          </Text>
-        </TouchableOpacity>
-      </View>
+        {/* Tab Switcher */}
+        <View style={[styles.tabBar, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <TouchableOpacity
+            style={[styles.tab, activeTab === 'pipeline' && { backgroundColor: colors.primaryGlow }]}
+            onPress={() => setActiveTab('pipeline')}
+          >
+            <Text style={[styles.tabText, { color: activeTab === 'pipeline' ? colors.primary : colors.textSecondary }]}>
+              Pipeline
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.tab, activeTab === 'comms' && { backgroundColor: colors.primaryGlow }]}
+            onPress={() => setActiveTab('comms')}
+          >
+            <Text style={[styles.tabText, { color: activeTab === 'comms' ? colors.primary : colors.textSecondary }]}>
+              Agent Comms
+            </Text>
+          </TouchableOpacity>
+        </View>
 
-      {activeTab === 'pipeline' ? (
-        <View style={styles.pipelineContainer}>
-          {WORKFLOW_DATA.agents.map((agent, index) => {
-            const info = AgentInfo[agent.name];
-            return (
-              <View key={agent.name}>
-                <View style={[styles.agentCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-                  {/* Header */}
-                  <View style={styles.agentHeader}>
-                    <View style={[styles.agentIcon, { backgroundColor: info.color + '20' }]}>
-                      <Ionicons name={info.icon as any} size={22} color={info.color} />
+        {activeTab === 'pipeline' ? (
+          <View style={styles.pipelineContainer}>
+            {finalAgents.map((agent, index) => {
+              const info = AgentInfo[agent.name] || AgentInfo.orchestrator;
+              return (
+                <View key={agent.name}>
+                  <View style={[styles.agentCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                    {/* Header */}
+                    <View style={styles.agentHeader}>
+                      <View style={[styles.agentIcon, { backgroundColor: info.color + '20' }]}>
+                        <Ionicons name={info.icon as any} size={22} color={info.color} />
+                      </View>
+                      <View style={styles.agentInfo}>
+                        <Text style={[styles.agentName, { color: colors.textPrimary }]}>{info.label}</Text>
+                        <Text style={[styles.agentTiming, { color: colors.textMuted }]}>
+                          {agent.startTime} → {agent.endTime} ({agent.duration})
+                        </Text>
+                      </View>
+                      <View style={[styles.completedBadge, { backgroundColor: agent.status === 'error' ? '#EF444420' : '#10B98120' }]}>
+                        <Ionicons name={agent.status === 'error' ? 'close-circle' : 'checkmark-circle'} size={16} color={agent.status === 'error' ? '#EF4444' : '#10B981'} />
+                      </View>
                     </View>
-                    <View style={styles.agentInfo}>
-                      <Text style={[styles.agentName, { color: colors.textPrimary }]}>{info.label}</Text>
-                      <Text style={[styles.agentTiming, { color: colors.textMuted }]}>
-                        {agent.startTime} → {agent.endTime} ({agent.duration})
+
+                    {/* IO */}
+                    <View style={styles.ioRow}>
+                      <View style={[styles.ioBox, { backgroundColor: colors.surfaceElevated }]}>
+                        <Text style={[styles.ioLabel, { color: colors.textMuted }]}>IN</Text>
+                        <Text style={[styles.ioValue, { color: colors.textPrimary }]} numberOfLines={1}>{agent.input}</Text>
+                      </View>
+                      <Ionicons name="arrow-forward" size={16} color={colors.textMuted} />
+                      <View style={[styles.ioBox, { backgroundColor: agent.status === 'error' ? '#EF444408' : '#10B98108' }]}>
+                        <Text style={[styles.ioLabel, { color: agent.status === 'error' ? '#EF4444' : '#10B981' }]}>OUT</Text>
+                        <Text style={[styles.ioValue, { color: colors.textPrimary }]} numberOfLines={1}>{agent.output}</Text>
+                      </View>
+                    </View>
+
+                    {/* Decision */}
+                    <View style={[styles.decisionBox, { backgroundColor: colors.surfaceElevated }]}>
+                      <Ionicons name="bulb" size={14} color="#F59E0B" style={{ marginTop: 2 }} />
+                      <Text style={[styles.decisionText, { color: colors.textSecondary }]}>
+                        {agent.decision}
                       </Text>
                     </View>
-                    <View style={[styles.completedBadge, { backgroundColor: '#10B98120' }]}>
-                      <Ionicons name="checkmark-circle" size={16} color="#10B981" />
+
+                    {/* Tools */}
+                    <View style={styles.toolsRow}>
+                      {agent.toolsCalled.map((tool) => (
+                        <View key={tool} style={[styles.toolChip, { backgroundColor: colors.surfaceElevated }]}>
+                          <Text style={[styles.toolText, { color: colors.textMuted }]}>{tool}</Text>
+                        </View>
+                      ))}
                     </View>
                   </View>
 
-                  {/* IO */}
-                  <View style={styles.ioRow}>
-                    <View style={[styles.ioBox, { backgroundColor: colors.surfaceElevated }]}>
-                      <Text style={[styles.ioLabel, { color: colors.textMuted }]}>IN</Text>
-                      <Text style={[styles.ioValue, { color: colors.textPrimary }]}>{agent.input}</Text>
+                  {/* Connector */}
+                  {index < finalAgents.length - 1 && (
+                    <View style={styles.connector}>
+                      <View style={[styles.connectorLine, { backgroundColor: info.color }]} />
+                      <Ionicons name="arrow-down" size={16} color={info.color} />
+                      <View style={[styles.connectorLine, { backgroundColor: (AgentInfo[finalAgents[index + 1].name] || AgentInfo.orchestrator).color }]} />
                     </View>
-                    <Ionicons name="arrow-forward" size={16} color={colors.textMuted} />
-                    <View style={[styles.ioBox, { backgroundColor: '#10B98108' }]}>
-                      <Text style={[styles.ioLabel, { color: '#10B981' }]}>OUT</Text>
-                      <Text style={[styles.ioValue, { color: colors.textPrimary }]}>{agent.output}</Text>
-                    </View>
-                  </View>
-
-                  {/* Decision */}
-                  <View style={[styles.decisionBox, { backgroundColor: colors.surfaceElevated }]}>
-                    <Ionicons name="bulb" size={14} color="#F59E0B" />
-                    <Text style={[styles.decisionText, { color: colors.textSecondary }]}>
-                      {agent.decision}
-                    </Text>
-                  </View>
-
-                  {/* Tools */}
-                  <View style={styles.toolsRow}>
-                    {agent.toolsCalled.map((tool) => (
-                      <View key={tool} style={[styles.toolChip, { backgroundColor: colors.surfaceElevated }]}>
-                        <Text style={[styles.toolText, { color: colors.textMuted }]}>{tool}</Text>
-                      </View>
-                    ))}
-                  </View>
+                  )}
                 </View>
-
-                {/* Connector */}
-                {index < WORKFLOW_DATA.agents.length - 1 && (
-                  <View style={styles.connector}>
-                    <View style={[styles.connectorLine, { backgroundColor: info.color }]} />
-                    <Ionicons name="arrow-down" size={16} color={info.color} />
-                    <View style={[styles.connectorLine, { backgroundColor: AgentInfo[WORKFLOW_DATA.agents[index + 1].name].color }]} />
+              );
+            })}
+          </View>
+        ) : (
+          <View style={styles.commsContainer}>
+            {finalComms.map((comm, i) => {
+              const fromColor = agentColors[comm.from] || agentColors[comm.from.replace(' ', '')] || '#6B7280';
+              const isOrchestrator = comm.from === 'Orchestrator';
+              return (
+                <View
+                  key={i}
+                  style={[
+                    styles.commBubble,
+                    {
+                      backgroundColor: colors.surface,
+                      borderColor: colors.border,
+                      borderLeftColor: fromColor,
+                      borderLeftWidth: 3,
+                      alignSelf: isOrchestrator ? 'flex-start' : 'flex-end',
+                      marginLeft: isOrchestrator ? 0 : Spacing.xxl,
+                      marginRight: isOrchestrator ? Spacing.xxl : 0,
+                    },
+                  ]}
+                >
+                  <View style={styles.commHeader}>
+                    <Text style={[styles.commFrom, { color: fromColor }]}>{comm.from}</Text>
+                    <Ionicons name="arrow-forward" size={12} color={colors.textMuted} />
+                    <Text style={[styles.commTo, { color: colors.textSecondary }]}>{comm.to}</Text>
+                    <Text style={[styles.commTime, { color: colors.textMuted }]}>{comm.time}</Text>
                   </View>
-                )}
-              </View>
-            );
-          })}
-        </View>
-      ) : (
-        <View style={styles.commsContainer}>
-          {WORKFLOW_DATA.communications.map((comm, i) => {
-            const fromColor = agentColors[comm.from] || '#6B7280';
-            const isOrchestrator = comm.from === 'Orchestrator';
-            return (
-              <View
-                key={i}
-                style={[
-                  styles.commBubble,
-                  {
-                    backgroundColor: colors.surface,
-                    borderColor: colors.border,
-                    borderLeftColor: fromColor,
-                    borderLeftWidth: 3,
-                    alignSelf: isOrchestrator ? 'flex-start' : 'flex-end',
-                    marginLeft: isOrchestrator ? 0 : Spacing.xxl,
-                    marginRight: isOrchestrator ? Spacing.xxl : 0,
-                  },
-                ]}
-              >
-                <View style={styles.commHeader}>
-                  <Text style={[styles.commFrom, { color: fromColor }]}>{comm.from}</Text>
-                  <Ionicons name="arrow-forward" size={12} color={colors.textMuted} />
-                  <Text style={[styles.commTo, { color: colors.textSecondary }]}>{comm.to}</Text>
-                  <Text style={[styles.commTime, { color: colors.textMuted }]}>{comm.time}</Text>
+                  <Text style={[styles.commMessage, { color: colors.textPrimary }]}>{comm.message}</Text>
                 </View>
-                <Text style={[styles.commMessage, { color: colors.textPrimary }]}>{comm.message}</Text>
-              </View>
-            );
-          })}
-        </View>
-      )}
+              );
+            })}
+          </View>
+        )}
 
-      {/* View Full Trace */}
-      <TouchableOpacity
-        style={[styles.traceButton, { borderColor: colors.border }]}
-        onPress={() => router.push('/agent/trace' as any)}
-      >
-        <Ionicons name="code-slash" size={20} color={colors.primary} />
-        <Text style={[styles.traceButtonText, { color: colors.primary }]}>View Full Trace Log</Text>
-      </TouchableOpacity>
+        {/* View Full Trace */}
+        <TouchableOpacity
+          style={[styles.traceButton, { borderColor: colors.border }]}
+          onPress={() => router.push('/agent/trace' as any)}
+        >
+          <Ionicons name="code-slash" size={20} color={colors.primary} />
+          <Text style={[styles.traceButtonText, { color: colors.primary }]}>View Full Trace Log</Text>
+        </TouchableOpacity>
 
-      <View style={{ height: 40 }} />
-    </ScrollView>
+        <View style={{ height: 40 }} />
+      </ScrollView>
+    </SafeAreaView>
   );
 }
 

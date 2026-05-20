@@ -416,7 +416,7 @@ function addHours(isoString: string, hours: number): string {
  * Get traffic data — real or mock.
  */
 export async function getTrafficData(scenario: MockScenario = 'normal'): Promise<TrafficData> {
-  if (!USE_MOCK_TRAFFIC && GOOGLE_MAPS_API_KEY !== 'PLACEHOLDER_GOOGLE_MAPS_KEY') {
+  if (!USE_MOCK_TRAFFIC && (GOOGLE_MAPS_API_KEY as string) !== 'PLACEHOLDER_GOOGLE_MAPS_KEY') {
     // For real API, we'd aggregate multiple route queries
     const route = await fetchRealTraffic(KEY_LOCATIONS.G10, KEY_LOCATIONS.F8);
     return {

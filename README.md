@@ -1,56 +1,71 @@
-# Welcome to your Expo app 👋
+# AlertIQ - Crisis Intelligence & Response Orchestrator (CIRO)
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
+AlertIQ is an advanced AI-powered platform designed to detect, analyze, and coordinate responses to urban crises in real-time. Built specifically for metropolitans like Islamabad/Rawalpindi, it leverages a swarm of specialized AI agents powered by Gemini 3.5 Flash to process signals from multiple sources and orchestrate emergency responses.
 
-## Get started
+## 🚀 Key Features
 
-1. Install dependencies
+*   **Multi-Agent Pipeline**: 
+    *   **Ingestion Agent**: Normalizes raw signals from social media, weather, and traffic APIs (supports English and Roman Urdu).
+    *   **Detection Agent**: Correlates signals to detect crises with confidence scoring.
+    *   **Planning Agent**: Generates actionable response plans (traffic rerouting, dispatch, public alerts).
+    *   **Simulation Agent**: Pre-computes the effectiveness of actions and generates before/after metrics.
+*   **Modern UI**: Dark-first, premium interface built with Expo Router, React Native Reanimated v4, and a custom design system.
+*   **Real-time Visualization**: Interactive maps showing crisis locations, severity, and dynamic traffic rerouting.
+*   **Zustand State Management**: Fully decoupled state for UI components and background agent execution.
 
-   ```bash
-   npm install
-   ```
+## 🛠 Tech Stack
 
-2. Start the app
+*   **Framework**: Expo SDK 55 (React Native)
+*   **Routing**: Expo Router (File-based)
+*   **AI Engine**: Google Gen AI SDK (`@google/genai`) using `gemini-3.5-flash`
+*   **State Management**: Zustand
+*   **Animations**: React Native Reanimated v4
+*   **Maps**: React Native Maps
+*   **Styling**: Custom Design System (no Tailwind dependencies)
 
-   ```bash
-   npx expo start
-   ```
+## 🏃‍♂️ Getting Started
 
-In the output, you'll find options to open the app in a
+### Prerequisites
+*   Node.js 18+
+*   Expo CLI
 
-- [development build](https://docs.expo.dev/develop/development-builds/introduction/)
-- [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/)
-- [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/)
-- [Expo Go](https://expo.dev/go), a limited sandbox for trying out app development with Expo
+### Installation
 
-You can start developing by editing the files inside the **app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
+1.  Clone the repository and install dependencies:
+    ```bash
+    npm install
+    ```
 
-## Get a fresh project
+2.  Configure API Keys:
+    Open `src/services/api/config.ts` and ensure your `GEMINI_API_KEY` is set correctly. The app is pre-configured to use mock data for Weather, Traffic, and Social Media if real keys are not provided.
 
-When you're ready, run:
+3.  Start the development server:
+    ```bash
+    npx expo start -c
+    ```
 
-```bash
-npm run reset-project
-```
+4.  Testing the App:
+    *   Press `a` to open in Android Emulator
+    *   Press `i` to open in iOS Simulator (macOS only)
+    *   Press `w` to open in Web Browser
+    *   Use **Expo Go** on your physical device to scan the QR code.
 
-This command will move the starter code to the **app-example** directory and create a blank **app** directory where you can start developing.
+## 🧠 AI Agent Architecture
 
-### Other setup steps
+The app uses a 5-agent architecture that passes state through a centralized `AgentOrchestrator`:
+1.  **Mock Data Generator**: Produces localized signals (e.g., "G-10 mein pani bhar gaya hai").
+2.  **Signal Ingestion**: Normalizes unstructured text into structured JSON.
+3.  **Crisis Detection**: Correlates structured signals to identify critical events (e.g., Urban Flooding).
+4.  **Action Planning**: Recommends resource allocation and public alerts based on the crisis.
+5.  **Simulation**: Estimates casualties averted, traffic delay reduced, and overall effectiveness.
 
-- To set up ESLint for linting, run `npx expo lint`, or follow our guide on ["Using ESLint and Prettier"](https://docs.expo.dev/guides/using-eslint/)
-- If you'd like to set up unit testing, follow our guide on ["Unit Testing with Jest"](https://docs.expo.dev/develop/unit-testing/)
-- Learn more about the TypeScript setup in this template in our guide on ["Using TypeScript"](https://docs.expo.dev/guides/typescript/)
+## 🎨 Design System
 
-## Learn more
+The app employs a dark-mode first design with specific severity colors:
+*   **Critical**: Red (`#EF4444`)
+*   **High**: Orange (`#F97316`)
+*   **Medium**: Yellow (`#F59E0B`)
+*   **Low**: Green (`#10B981`)
+*   **Info**: Cyan (`#06B6D4`)
 
-To learn more about developing your project with Expo, look at the following resources:
-
-- [Expo documentation](https://docs.expo.dev/): Learn fundamentals, or go into advanced topics with our [guides](https://docs.expo.dev/guides).
-- [Learn Expo tutorial](https://docs.expo.dev/tutorial/introduction/): Follow a step-by-step tutorial where you'll create a project that runs on Android, iOS, and the web.
-
-## Join the community
-
-Join our community of developers creating universal apps.
-
-- [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
-- [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.
+All UI primitives (`GlassCard`, `MetricCard`, `TimelineView`, `PulseIndicator`) are located in `src/components/ui`.

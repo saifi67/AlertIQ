@@ -24,7 +24,11 @@ export interface RawSignal {
   source: SignalSource;
   content: string;
   timestamp: string; // ISO 8601
-  metadata: Record<string, unknown>;
+  metadata: {
+    ground_truth_label?: 'valid' | 'fake';
+    fake_rationale?: string | null;
+    [key: string]: unknown;
+  };
   location?: GeoLocation;
 }
 
@@ -353,7 +357,7 @@ export interface AlertIQUser {
   uid: string;
   email: string;
   displayName: string;
-  role: 'admin' | 'operator' | 'viewer';
+  role: 'admin' | 'operator' | 'citizen';
   lastLogin: string;
   createdAt: string;
 }

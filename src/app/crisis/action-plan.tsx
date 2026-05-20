@@ -12,7 +12,8 @@ import {
   Platform,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTheme } from '@/hooks/useTheme';
 import {
   BorderRadius,
@@ -20,6 +21,8 @@ import {
   FontWeights,
   Spacing,
 } from '@/constants/theme';
+import { useCrisisStore } from '@/store/crisisStore';
+import type { ActionPlan } from '@/services/agents/types';
 
 const ACTION_PLAN = {
   crisisId: 'crisis-001',
@@ -95,107 +98,149 @@ const statusIcons: Record<string, { icon: string; color: string }> = {
 export default function ActionPlanScreen() {
   const { colors } = useTheme();
   const router = useRouter();
+  const { crisisId } = useLocalSearchParams();
 
-  const executedCount = ACTION_PLAN.actions.reduce(
+  const activeCrises = useCrisisStore((state) => state.activeCrises);
+  const actionPlans = useCrisisStore((state) => state.actionPlans);
+
+  const targetCrisis = activeCrises.find((c) => c.id === crisisId) || activeCrises[0];
+  const targetPlan = targetCrisis ? actionPlans[targetCrisis.id] : null;
+
+  let displayPlan = ACTION_PLAN;
+
+  if (targetCrisis && targetPlan) {
+    const categoryGroups: Record<string, { id: string; category: string; icon: string; color: string; priority: string; actions: Array<{ title: string; status: string }> }> = {};
+
+    targetPlan.actions.forEach((action, index) => {
+      const catKey = action.category || 'resource_allocation';
+      if (!categoryGroups[catKey]) {
+        categoryGroups[catKey] = {
+          id: `cat-${catKey}-${index}`,
+          category: catKey.replace('_', ' ').toUpperCase(),
+          icon: catKey === 'traffic_rerouting' ? 'git-branch' : catKey === 'emergency_dispatch' ? 'medkit' : catKey === 'public_alert' ? 'megaphone' : 'construct',
+          color: catKey === 'traffic_rerouting' ? '#3B82F6' : catKey === 'emergency_dispatch' ? '#EF4444' : catKey === 'public_alert' ? '#F59E0B' : '#10B981',
+          priority: action.priority,
+          actions: [],
+        };
+      }
+      categoryGroups[catKey].actions.push({
+        title: action.title,
+        status: action.status || 'pending',
+      });
+    });
+
+    displayPlan = {
+      crisisId: targetCrisis.id,
+      crisisTitle: targetCrisis.title,
+      generatedAt: Date.parse(targetPlan.createdAt) || Date.now(),
+      generatedBy: 'Action Planning Agent (Gemini 3.5 Flash)',
+      totalActions: targetPlan.actions.length,
+      actions: Object.values(categoryGroups) as any,
+    };
+  }
+
+  const executedCount = displayPlan.actions.reduce(
     (acc, cat) => acc + cat.actions.filter((a) => a.status === 'executed').length,
     0,
   );
-  const totalCount = ACTION_PLAN.actions.reduce(
+  const totalCount = displayPlan.actions.reduce(
     (acc, cat) => acc + cat.actions.length,
     0,
   );
 
   return (
-    <ScrollView
-      style={[styles.container, { backgroundColor: colors.background }]}
-      showsVerticalScrollIndicator={false}
-    >
-      {/* Header */}
-      <View style={[styles.header, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-        <Text style={[styles.headerTitle, { color: colors.textPrimary }]}>Coordinated Response Plan</Text>
-        <Text style={[styles.headerSubtitle, { color: colors.textSecondary }]}>
-          {ACTION_PLAN.crisisTitle}
-        </Text>
-        <View style={styles.headerMeta}>
-          <View style={styles.metaItem}>
-            <Ionicons name="sparkles" size={14} color="#F59E0B" />
-            <Text style={[styles.metaText, { color: colors.textMuted }]}>
-              {ACTION_PLAN.generatedBy}
-            </Text>
-          </View>
-          <View style={styles.metaItem}>
-            <Ionicons name="checkmark-circle" size={14} color="#10B981" />
-            <Text style={[styles.metaText, { color: '#10B981' }]}>
-              {executedCount}/{totalCount} executed
-            </Text>
-          </View>
-        </View>
-        {/* Progress */}
-        <View style={[styles.progressTrack, { backgroundColor: colors.surfaceElevated }]}>
-          <View
-            style={[styles.progressFill, {
-              width: `${(executedCount / totalCount) * 100}%`,
-              backgroundColor: '#10B981',
-            }]}
-          />
-        </View>
-      </View>
-
-      {/* Action Categories */}
-      {ACTION_PLAN.actions.map((category) => (
-        <View
-          key={category.id}
-          style={[styles.categoryCard, { backgroundColor: colors.surface, borderColor: colors.border }]}
-        >
-          <View style={styles.categoryHeader}>
-            <View style={[styles.categoryIcon, { backgroundColor: category.color + '15' }]}>
-              <Ionicons name={category.icon as any} size={22} color={category.color} />
-            </View>
-            <View style={styles.categoryInfo}>
-              <Text style={[styles.categoryTitle, { color: colors.textPrimary }]}>
-                {category.category}
-              </Text>
-              <Text style={[styles.categoryCount, { color: colors.textMuted }]}>
-                {category.actions.length} actions
-              </Text>
-            </View>
-            <View style={[styles.priorityPill, { backgroundColor: priorityColors[category.priority] + '20' }]}>
-              <Text style={[styles.priorityText, { color: priorityColors[category.priority] }]}>
-                {category.priority.toUpperCase()}
-              </Text>
-            </View>
-          </View>
-          <View style={styles.actionsList}>
-            {category.actions.map((action, i) => {
-              const statusInfo = statusIcons[action.status];
-              return (
-                <View
-                  key={i}
-                  style={[styles.actionItem, { borderBottomColor: i < category.actions.length - 1 ? colors.border : 'transparent' }]}
-                >
-                  <Ionicons name={statusInfo.icon as any} size={18} color={statusInfo.color} />
-                  <Text style={[styles.actionText, { color: colors.textPrimary }]}>{action.title}</Text>
-                  <Text style={[styles.actionStatusText, { color: statusInfo.color }]}>
-                    {action.status}
-                  </Text>
-                </View>
-              );
-            })}
-          </View>
-        </View>
-      ))}
-
-      {/* Simulate Button */}
-      <TouchableOpacity
-        style={[styles.simulateButton, { backgroundColor: colors.primary }]}
-        onPress={() => router.push('/crisis/simulation' as any)}
+    <SafeAreaView style={{ flex: 1 }} edges={['bottom', 'left', 'right']}>
+      <ScrollView
+        style={[styles.container, { backgroundColor: colors.background }]}
+        showsVerticalScrollIndicator={false}
       >
-        <Ionicons name="play-circle" size={22} color="#fff" />
-        <Text style={styles.simulateButtonText}>Run Simulation</Text>
-      </TouchableOpacity>
+        {/* Header */}
+        <View style={[styles.header, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <Text style={[styles.headerTitle, { color: colors.textPrimary }]}>Coordinated Response Plan</Text>
+          <Text style={[styles.headerSubtitle, { color: colors.textSecondary }]}>
+            {displayPlan.crisisTitle}
+          </Text>
+          <View style={styles.headerMeta}>
+            <View style={styles.metaItem}>
+              <Ionicons name="sparkles" size={14} color="#F59E0B" />
+              <Text style={[styles.metaText, { color: colors.textMuted }]}>
+                {displayPlan.generatedBy}
+              </Text>
+            </View>
+            <View style={styles.metaItem}>
+              <Ionicons name="checkmark-circle" size={14} color="#10B981" />
+              <Text style={[styles.metaText, { color: '#10B981' }]}>
+                {executedCount}/{totalCount} executed
+              </Text>
+            </View>
+          </View>
+          {/* Progress */}
+          <View style={[styles.progressTrack, { backgroundColor: colors.surfaceElevated }]}>
+            <View
+              style={[styles.progressFill, {
+                width: `${totalCount > 0 ? (executedCount / totalCount) * 100 : 0}%`,
+                backgroundColor: '#10B981',
+              }]}
+            />
+          </View>
+        </View>
 
-      <View style={{ height: 40 }} />
-    </ScrollView>
+        {/* Action Categories */}
+        {displayPlan.actions.map((category) => (
+          <View
+            key={category.id}
+            style={[styles.categoryCard, { backgroundColor: colors.surface, borderColor: colors.border }]}
+          >
+            <View style={styles.categoryHeader}>
+              <View style={[styles.categoryIcon, { backgroundColor: category.color + '15' }]}>
+                <Ionicons name={category.icon as any} size={22} color={category.color} />
+              </View>
+              <View style={styles.categoryInfo}>
+                <Text style={[styles.categoryTitle, { color: colors.textPrimary }]}>
+                  {category.category}
+                </Text>
+                <Text style={[styles.categoryCount, { color: colors.textMuted }]}>
+                  {category.actions.length} actions
+                </Text>
+              </View>
+              <View style={[styles.priorityPill, { backgroundColor: (priorityColors[category.priority] || '#6B7280') + '20' }]}>
+                <Text style={[styles.priorityText, { color: priorityColors[category.priority] || '#6B7280' }]}>
+                  {category.priority.toUpperCase()}
+                </Text>
+              </View>
+            </View>
+            <View style={styles.actionsList}>
+              {category.actions.map((action, i) => {
+                const statusInfo = statusIcons[action.status] || statusIcons.pending;
+                return (
+                  <View
+                    key={i}
+                    style={[styles.actionItem, { borderBottomColor: i < category.actions.length - 1 ? colors.border : 'transparent' }]}
+                  >
+                    <Ionicons name={statusInfo.icon as any} size={18} color={statusInfo.color} />
+                    <Text style={[styles.actionText, { color: colors.textPrimary }]}>{action.title}</Text>
+                    <Text style={[styles.actionStatusText, { color: statusInfo.color }]}>
+                      {action.status}
+                    </Text>
+                  </View>
+                );
+              })}
+            </View>
+          </View>
+        ))}
+
+        {/* Simulate Button */}
+        <TouchableOpacity
+          style={[styles.simulateButton, { backgroundColor: colors.primary }]}
+          onPress={() => router.push(`/crisis/simulation?crisisId=${displayPlan.crisisId}` as any)}
+        >
+          <Ionicons name="play-circle" size={22} color="#fff" />
+          <Text style={styles.simulateButtonText}>Run Simulation</Text>
+        </TouchableOpacity>
+
+        <View style={{ height: 40 }} />
+      </ScrollView>
+    </SafeAreaView>
   );
 }
 

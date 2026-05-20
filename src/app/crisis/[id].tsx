@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTheme } from '@/hooks/useTheme';
 import {
   BorderRadius,
@@ -87,142 +88,190 @@ const timelineTypeColors: Record<string, string> = {
   success: '#10B981',
 };
 
+import { useCrisisStore } from '@/store/crisisStore';
+
 export default function CrisisDetailScreen() {
   const { colors } = useTheme();
   const router = useRouter();
   const { id } = useLocalSearchParams();
-  const crisis = MOCK_CRISIS_DETAIL;
-  const crisisType = CrisisTypes[crisis.type];
-  const severityColor = SeverityColors[crisis.severity];
+  
+  const activeCrises = useCrisisStore((state) => state.activeCrises);
+  const actionPlans = useCrisisStore((state) => state.actionPlans);
+  
+  const storeCrisis = activeCrises.find((c) => c.id === id);
+  const plan = storeCrisis ? actionPlans[storeCrisis.id] : null;
+
+  const crisis = storeCrisis ? {
+    id: storeCrisis.id,
+    type: storeCrisis.type,
+    title: storeCrisis.title,
+    titleUrdu: storeCrisis.type === 'flood' ? 'شہری سیلاب — جی-10 سیکٹر' : 'ہنگامی صورتحال',
+    location: storeCrisis.location.name,
+    severity: storeCrisis.severity,
+    confidence: storeCrisis.confidence,
+    createdAt: Date.parse(storeCrisis.startTime) || Date.now() - 1800000,
+    updatedAt: Date.parse(storeCrisis.lastUpdated) || Date.now() - 300000,
+    status: storeCrisis.status,
+    description: storeCrisis.description,
+    descriptionUrdu: storeCrisis.explanation || '',
+    impact: {
+      affectedArea: `${storeCrisis.affectedArea.radiusKm} km radius`,
+      vehiclesStranded: storeCrisis.type === 'flood' ? 45 : 0,
+      roadsBlocked: storeCrisis.type === 'flood' ? 6 : 1,
+      populationAffected: `~${storeCrisis.affectedArea.estimatedPopulation.toLocaleString()}`,
+    },
+    signals: storeCrisis.signals.map(s => ({
+      source: s.source.replace('_', ' ').toUpperCase(),
+      text: s.content,
+      confidence: s.confidence
+    })),
+    actions: plan ? plan.actions.map(a => ({
+      id: a.id,
+      type: a.category === 'traffic_rerouting' ? 'reroute' : a.category === 'emergency_dispatch' ? 'dispatch' : a.category === 'public_alert' ? 'alert' : 'resource',
+      title: a.title,
+      status: a.status === 'pending' ? 'pending' : 'executed',
+      priority: a.priority
+    })) : MOCK_CRISIS_DETAIL.actions,
+    timeline: storeCrisis.signals.slice(0, 4).map((s, idx) => ({
+      time: new Date(Date.parse(s.timestamp) || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      event: s.content,
+      type: s.severity === 'critical' || s.severity === 'extreme' ? 'danger' : s.severity === 'high' ? 'warning' : 'info'
+    }))
+  } : MOCK_CRISIS_DETAIL;
+
+  const crisisType = CrisisTypes[crisis.type] || CrisisTypes.flood;
+  const severityColor = SeverityColors[crisis.severity] || '#6B7280';
 
   return (
-    <ScrollView
-      style={[styles.container, { backgroundColor: colors.background }]}
-      showsVerticalScrollIndicator={false}
-    >
-      {/* Crisis Header Card */}
-      <View style={[styles.headerCard, { backgroundColor: colors.surface, borderColor: severityColor }]}>
-        <View style={styles.headerRow}>
-          <View style={[styles.typeIcon, { backgroundColor: severityColor + '20' }]}>
-            <Ionicons name={(crisisType?.icon || 'alert-circle') as any} size={28} color={severityColor} />
-          </View>
-          <View style={styles.headerInfo}>
-            <Text style={[styles.title, { color: colors.textPrimary }]}>{crisis.title}</Text>
-            <Text style={[styles.titleUrdu, { color: colors.textSecondary }]}>{crisis.titleUrdu}</Text>
-          </View>
-        </View>
-        <View style={styles.headerMeta}>
-          <View style={[styles.severityBadge, { backgroundColor: severityColor + '20' }]}>
-            <Text style={[styles.severityText, { color: severityColor }]}>
-              {crisis.severity.toUpperCase()}
-            </Text>
-          </View>
-          <View style={[styles.confidenceBadge, { backgroundColor: colors.primaryGlow }]}>
-            <Ionicons name="analytics" size={14} color={colors.primary} />
-            <Text style={[styles.confidenceText, { color: colors.primary }]}>
-              {Math.round(crisis.confidence * 100)}% Confidence
-            </Text>
-          </View>
-        </View>
-        <Text style={[styles.location, { color: colors.textSecondary }]}>
-          <Ionicons name="location" size={14} /> {crisis.location}
-        </Text>
-      </View>
-
-      {/* Description */}
-      <View style={[styles.section, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-        <Text style={[styles.sectionTitle, { color: colors.textSecondary }]}>SITUATION ANALYSIS</Text>
-        <Text style={[styles.description, { color: colors.textPrimary }]}>{crisis.description}</Text>
-        <Text style={[styles.descriptionUrdu, { color: colors.textSecondary }]}>{crisis.descriptionUrdu}</Text>
-      </View>
-
-      {/* Impact Metrics */}
-      <View style={[styles.section, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-        <Text style={[styles.sectionTitle, { color: colors.textSecondary }]}>IMPACT ASSESSMENT</Text>
-        <View style={styles.metricsGrid}>
-          <MetricBox label="Affected Area" value={crisis.impact.affectedArea} icon="resize" color="#EF4444" colors={colors} />
-          <MetricBox label="Vehicles" value={crisis.impact.vehiclesStranded.toString()} icon="car" color="#F59E0B" colors={colors} />
-          <MetricBox label="Roads Blocked" value={crisis.impact.roadsBlocked.toString()} icon="close-circle" color="#F97316" colors={colors} />
-          <MetricBox label="Population" value={crisis.impact.populationAffected} icon="people" color="#8B5CF6" colors={colors} />
-        </View>
-      </View>
-
-      {/* Signal Sources */}
-      <View style={[styles.section, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-        <Text style={[styles.sectionTitle, { color: colors.textSecondary }]}>CORROBORATING SIGNALS</Text>
-        {crisis.signals.map((signal, i) => (
-          <View key={i} style={[styles.signalRow, { borderBottomColor: colors.border }]}>
-            <View style={[styles.signalBadge, { backgroundColor: colors.surfaceElevated }]}>
-              <Text style={[styles.signalSource, { color: colors.primary }]}>{signal.source}</Text>
+    <SafeAreaView style={{ flex: 1 }} edges={['bottom', 'left', 'right']}>
+      <ScrollView
+        style={[styles.container, { backgroundColor: colors.background }]}
+        showsVerticalScrollIndicator={false}
+      >
+        {/* Crisis Header Card */}
+        <View style={[styles.headerCard, { backgroundColor: colors.surface, borderColor: severityColor }]}>
+          <View style={styles.headerRow}>
+            <View style={[styles.typeIcon, { backgroundColor: severityColor + '20' }]}>
+              <Ionicons name={(crisisType?.icon || 'alert-circle') as any} size={28} color={severityColor} />
             </View>
-            <Text style={[styles.signalText, { color: colors.textPrimary }]} numberOfLines={2}>{signal.text}</Text>
-            <Text style={[styles.signalConf, { color: '#10B981' }]}>{Math.round(signal.confidence * 100)}%</Text>
-          </View>
-        ))}
-      </View>
-
-      {/* Actions */}
-      <View style={[styles.section, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-        <View style={styles.sectionHeader}>
-          <Text style={[styles.sectionTitle, { color: colors.textSecondary }]}>RESPONSE ACTIONS</Text>
-          <TouchableOpacity onPress={() => router.push('/crisis/action-plan' as any)}>
-            <Text style={[styles.viewAll, { color: colors.primary }]}>View Plan →</Text>
-          </TouchableOpacity>
-        </View>
-        {crisis.actions.map((action) => (
-          <View key={action.id} style={[styles.actionRow, { borderBottomColor: colors.border }]}>
-            <View style={[styles.actionIcon, { backgroundColor: actionStatusColors[action.status] + '15' }]}>
-              <Ionicons name={(actionIcons[action.type] || 'flash') as any} size={18} color={actionStatusColors[action.status]} />
+            <View style={styles.headerInfo}>
+              <Text style={[styles.title, { color: colors.textPrimary }]}>{crisis.title}</Text>
+              <Text style={[styles.titleUrdu, { color: colors.textSecondary }]}>{crisis.titleUrdu}</Text>
             </View>
-            <View style={styles.actionInfo}>
-              <Text style={[styles.actionTitle, { color: colors.textPrimary }]}>{action.title}</Text>
-              <Text style={[styles.actionStatus, { color: actionStatusColors[action.status] }]}>
-                {action.status.toUpperCase()}
+          </View>
+          <View style={styles.headerMeta}>
+            <View style={[styles.severityBadge, { backgroundColor: severityColor + '20' }]}>
+              <Text style={[styles.severityText, { color: severityColor }]}>
+                {crisis.severity.toUpperCase()}
+              </Text>
+            </View>
+            <View style={[styles.confidenceBadge, { backgroundColor: colors.primaryGlow }]}>
+              <Ionicons name="analytics" size={14} color={colors.primary} />
+              <Text style={[styles.confidenceText, { color: colors.primary }]}>
+                {Math.round(crisis.confidence * 100)}% Confidence
               </Text>
             </View>
           </View>
-        ))}
-      </View>
+          <Text style={[styles.location, { color: colors.textSecondary }]}>
+            <Ionicons name="location" size={14} /> {crisis.location}
+          </Text>
+        </View>
 
-      {/* Timeline */}
-      <View style={[styles.section, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-        <Text style={[styles.sectionTitle, { color: colors.textSecondary }]}>EVENT TIMELINE</Text>
-        {crisis.timeline.map((event, i) => (
-          <View key={i} style={styles.timelineRow}>
-            <View style={styles.timelineLeft}>
-              <View style={[styles.timelineDot, { backgroundColor: timelineTypeColors[event.type] }]} />
-              {i < crisis.timeline.length - 1 && (
-                <View style={[styles.timelineConnector, { backgroundColor: colors.border }]} />
-              )}
-            </View>
-            <View style={styles.timelineContent}>
-              <Text style={[styles.timelineTime, { color: colors.textMuted }]}>{event.time}</Text>
-              <Text style={[styles.timelineEvent, { color: colors.textPrimary }]}>{event.event}</Text>
-            </View>
+        {/* Description */}
+        <View style={[styles.section, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <Text style={[styles.sectionTitle, { color: colors.textSecondary }]}>SITUATION ANALYSIS</Text>
+          <Text style={[styles.description, { color: colors.textPrimary }]}>{crisis.description}</Text>
+          <Text style={[styles.descriptionUrdu, { color: colors.textSecondary }]}>{crisis.descriptionUrdu}</Text>
+        </View>
+
+        {/* Impact Metrics */}
+        <View style={[styles.section, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <Text style={[styles.sectionTitle, { color: colors.textSecondary }]}>IMPACT ASSESSMENT</Text>
+          <View style={styles.metricsGrid}>
+            <MetricBox label="Affected Area" value={crisis.impact.affectedArea} icon="resize" color="#EF4444" colors={colors} />
+            <MetricBox label="Vehicles" value={crisis.impact.vehiclesStranded.toString()} icon="car" color="#F59E0B" colors={colors} />
+            <MetricBox label="Roads Blocked" value={crisis.impact.roadsBlocked.toString()} icon="close-circle" color="#F97316" colors={colors} />
+            <MetricBox label="Population" value={crisis.impact.populationAffected} icon="people" color="#8B5CF6" colors={colors} />
           </View>
-        ))}
-      </View>
+        </View>
 
-      {/* Action Buttons */}
-      <View style={styles.actionButtons}>
-        <TouchableOpacity
-          style={[styles.primaryButton, { backgroundColor: colors.primary }]}
-          onPress={() => router.push('/crisis/simulation' as any)}
-        >
-          <Ionicons name="play-circle" size={22} color="#fff" />
-          <Text style={styles.primaryButtonText}>View Simulation</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.secondaryButton, { backgroundColor: colors.surfaceElevated, borderColor: colors.border }]}
-          onPress={() => router.push('/crisis/outcome' as any)}
-        >
-          <Ionicons name="bar-chart" size={20} color={colors.primary} />
-          <Text style={[styles.secondaryButtonText, { color: colors.primary }]}>Outcome Report</Text>
-        </TouchableOpacity>
-      </View>
+        {/* Signal Sources */}
+        <View style={[styles.section, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <Text style={[styles.sectionTitle, { color: colors.textSecondary }]}>CORROBORATING SIGNALS</Text>
+          {crisis.signals.map((signal, i) => (
+            <View key={i} style={[styles.signalRow, { borderBottomColor: colors.border }]}>
+              <View style={[styles.signalBadge, { backgroundColor: colors.surfaceElevated }]}>
+                <Text style={[styles.signalSource, { color: colors.primary }]}>{signal.source}</Text>
+              </View>
+              <Text style={[styles.signalText, { color: colors.textPrimary }]} numberOfLines={2}>{signal.text}</Text>
+              <Text style={[styles.signalConf, { color: '#10B981' }]}>{Math.round(signal.confidence * 100)}%</Text>
+            </View>
+          ))}
+        </View>
 
-      <View style={{ height: 40 }} />
-    </ScrollView>
+        {/* Actions */}
+        <View style={[styles.section, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <View style={styles.sectionHeader}>
+            <Text style={[styles.sectionTitle, { color: colors.textSecondary }]}>RESPONSE ACTIONS</Text>
+            <TouchableOpacity onPress={() => router.push(`/crisis/action-plan?crisisId=${crisis.id}` as any)}>
+              <Text style={[styles.viewAll, { color: colors.primary }]}>View Plan →</Text>
+            </TouchableOpacity>
+          </View>
+          {crisis.actions.map((action) => (
+            <View key={action.id} style={[styles.actionRow, { borderBottomColor: colors.border }]}>
+              <View style={[styles.actionIcon, { backgroundColor: actionStatusColors[action.status] + '15' }]}>
+                <Ionicons name={(actionIcons[action.type] || 'flash') as any} size={18} color={actionStatusColors[action.status]} />
+              </View>
+              <View style={styles.actionInfo}>
+                <Text style={[styles.actionTitle, { color: colors.textPrimary }]}>{action.title}</Text>
+                <Text style={[styles.actionStatus, { color: actionStatusColors[action.status] }]}>
+                  {action.status.toUpperCase()}
+                </Text>
+              </View>
+            </View>
+          ))}
+        </View>
+
+        {/* Timeline */}
+        <View style={[styles.section, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <Text style={[styles.sectionTitle, { color: colors.textSecondary }]}>EVENT TIMELINE</Text>
+          {crisis.timeline.map((event, i) => (
+            <View key={i} style={styles.timelineRow}>
+              <View style={styles.timelineLeft}>
+                <View style={[styles.timelineDot, { backgroundColor: timelineTypeColors[event.type] }]} />
+                {i < crisis.timeline.length - 1 && (
+                  <View style={[styles.timelineConnector, { backgroundColor: colors.border }]} />
+                )}
+              </View>
+              <View style={styles.timelineContent}>
+                <Text style={[styles.timelineTime, { color: colors.textMuted }]}>{event.time}</Text>
+                <Text style={[styles.timelineEvent, { color: colors.textPrimary }]}>{event.event}</Text>
+              </View>
+            </View>
+          ))}
+        </View>
+
+        {/* Action Buttons */}
+        <View style={styles.actionButtons}>
+          <TouchableOpacity
+            style={[styles.primaryButton, { backgroundColor: colors.primary }]}
+            onPress={() => router.push(`/crisis/simulation?crisisId=${crisis.id}` as any)}
+          >
+            <Ionicons name="play-circle" size={22} color="#fff" />
+            <Text style={styles.primaryButtonText}>View Simulation</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.secondaryButton, { backgroundColor: colors.surfaceElevated, borderColor: colors.border }]}
+            onPress={() => router.push(`/crisis/outcome?crisisId=${crisis.id}` as any)}
+          >
+            <Ionicons name="bar-chart" size={20} color={colors.primary} />
+            <Text style={[styles.secondaryButtonText, { color: colors.primary }]}>Outcome Report</Text>
+          </TouchableOpacity>
+        </View>
+
+        <View style={{ height: 40 }} />
+      </ScrollView>
+    </SafeAreaView>
   );
 }
 

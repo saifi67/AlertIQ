@@ -3,26 +3,34 @@
  * Runs Signal Ingestion → Crisis Detection → Action Planning → Simulation
  */
 
-import { useAgentStore } from '@/store/agentStore';
-import type { AgentTrace, PipelineStatus } from '@/services/agents/types';
-import type { AgentName } from '@/constants/crisisTypes';
-import { useCrisisStore } from '@/store/crisisStore';
-import { useSignalStore } from '@/store/signalStore';
-import type { RawSignal } from '@/services/agents/types';
+import type { AgentName } from "@/constants/crisisTypes";
+import type { ActionPlan, AgentTrace, CrisisEvent, ProcessedSignal, RawSignal } from "@/services/agents/types";
+import { useAgentStore } from "@/store/agentStore";
+import { useCrisisStore } from "@/store/crisisStore";
+import { ReportTicket, useReportStore } from "@/store/reportStore";
+import { useSignalStore } from "@/store/signalStore";
+import { ActionPlanningAgent } from "./ActionPlanningAgent";
+import { CorroborationAgent } from "./CorroborationAgent";
+import { CrisisDetectionAgent } from "./CrisisDetectionAgent";
+import { SignalIngestionAgent } from "./SignalIngestionAgent";
+import { SimulationAgent } from "./SimulationAgent";
 
 // Agent pipeline order
 const AGENT_SEQUENCE: AgentName[] = [
-  'signal_ingestion',
-  'crisis_detection',
-  'action_planning',
-  'simulation',
+  "signal_ingestion",
+  "crisis_detection",
+  "action_planning",
+  "simulation",
 ];
 
 function generateTraceId(): string {
   return `trace-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function createAgentTrace(agentName: AgentName, pipelineId: string): AgentTrace {
+function createAgentTrace(
+  agentName: AgentName,
+  pipelineId: string,
+): AgentTrace {
   return {
     id: generateTraceId(),
     agentName,
@@ -30,7 +38,7 @@ function createAgentTrace(agentName: AgentName, pipelineId: string): AgentTrace 
     startedAt: Date.now(),
     tokensUsed: 0,
     steps: [],
-    status: 'pending',
+    status: "pending",
   };
 }
 
@@ -43,13 +51,17 @@ export class AgentOrchestrator {
    */
   async runFullPipeline(rawSignals: RawSignal[]): Promise<void> {
     if (this.isRunning) {
-      console.warn('[Orchestrator] Pipeline already running');
+      console.warn("[Orchestrator] Pipeline already running");
       return;
     }
 
     this.isRunning = true;
     const agentStore = useAgentStore.getState();
     const signalStore = useSignalStore.getState();
+
+    // Clear previous runs
+    useCrisisStore.getState().clearAll();
+    useSignalStore.getState().clearSignals();
 
     // Start pipeline
     agentStore.startPipeline();
@@ -58,126 +70,126 @@ export class AgentOrchestrator {
     // Add raw signals to store
     signalStore.addRawSignals(rawSignals);
 
+    console.log(
+      `\n🚨 [AlertIQ] Initiating CIRO Pipeline Run (ID: ${pipelineId})`,
+    );
+    console.log(
+      `[AlertIQ] Ingesting ${rawSignals.length} raw signals for analysis...`,
+    );
+
     try {
       // Stage 1: Signal Ingestion
-      await this.runAgent('signal_ingestion', pipelineId, async (trace) => {
-        trace.steps.push({
-          step: 1,
-          action: 'RECEIVE',
-          title: `Received ${rawSignals.length} raw signals`,
-          input: JSON.stringify(rawSignals.map(s => s.source)),
-          output: `Queue: ${rawSignals.length} signals pending`,
-          timestamp: new Date().toISOString(),
-          durationMs: 100,
-        });
+      let processedSignals: ProcessedSignal[] = [];
+      await this.runAgent("signal_ingestion", pipelineId, async (trace) => {
+        const agent = new SignalIngestionAgent(pipelineId);
+        const { signals, trace: agentTrace } =
+          await agent.processSignals(rawSignals);
 
-        // Simulate processing
-        await this.delay(800);
+        trace.steps = agentTrace.steps;
+        trace.tokensUsed = agentTrace.totalTokensUsed;
 
-        trace.steps.push({
-          step: 2,
-          action: 'PROCESS',
-          title: 'Normalized and classified signals',
-          input: `${rawSignals.length} signals`,
-          output: `${rawSignals.length} signals processed, entities extracted`,
-          timestamp: new Date().toISOString(),
-          durationMs: 700,
-        });
+        processedSignals = signals;
 
-        trace.tokensUsed = 1250;
-        return { processedCount: rawSignals.length };
+        // Save to store
+        useSignalStore.getState().addSignals(processedSignals);
+
+        return { processedCount: processedSignals.length };
       });
 
       // Stage 2: Crisis Detection
-      await this.runAgent('crisis_detection', pipelineId, async (trace) => {
-        trace.steps.push({
-          step: 1,
-          action: 'CLUSTER',
-          title: 'Clustering signals by location',
-          input: `${rawSignals.length} processed signals`,
-          output: 'Identified 3 clusters',
-          timestamp: new Date().toISOString(),
-          durationMs: 300,
+      let detectedCrises: CrisisEvent[] = [];
+      await this.runAgent("crisis_detection", pipelineId, async (trace) => {
+        const agent = new CrisisDetectionAgent(pipelineId);
+        const { crises, trace: agentTrace } =
+          await agent.detectCrises(processedSignals);
+
+        trace.steps = agentTrace.steps;
+        trace.tokensUsed = agentTrace.totalTokensUsed;
+
+        detectedCrises = crises;
+
+        // Save to store
+        crises.forEach((crisis) => {
+          useCrisisStore.getState().addCrisis(crisis);
         });
 
-        await this.delay(1200);
-
-        trace.steps.push({
-          step: 2,
-          action: 'DETECT',
-          title: 'Crisis events detected',
-          input: '3 signal clusters',
-          output: '3 crisis events detected with confidence > 0.75',
-          timestamp: new Date().toISOString(),
-          durationMs: 900,
-        });
-
-        trace.tokensUsed = 2100;
-        return { crisesDetected: 3 };
+        return { crisesDetected: crises.length };
       });
 
       // Stage 3: Action Planning
-      await this.runAgent('action_planning', pipelineId, async (trace) => {
-        trace.steps.push({
-          step: 1,
-          action: 'PLAN',
-          title: 'Generating response actions',
-          input: '3 crisis events',
-          output: '12 coordinated actions generated',
-          timestamp: new Date().toISOString(),
-          durationMs: 500,
-        });
+      const actionPlansList: ActionPlan[] = [];
+      await this.runAgent("action_planning", pipelineId, async (trace) => {
+        const agent = new ActionPlanningAgent(pipelineId);
+        let totalActionsGenerated = 0;
 
-        await this.delay(1000);
+        for (const crisis of detectedCrises) {
+          const { plan, trace: agentTrace } =
+            await agent.generateActionPlan(crisis);
 
-        trace.steps.push({
-          step: 2,
-          action: 'OPTIMIZE',
-          title: 'Optimizing action priorities',
-          input: '12 actions',
-          output: 'Actions prioritized: 4 critical, 5 high, 3 medium',
-          timestamp: new Date().toISOString(),
-          durationMs: 500,
-        });
+          // Accumulate steps and tokens
+          trace.steps.push(
+            ...agentTrace.steps.map((step, idx) => ({
+              ...step,
+              step: trace.steps.length + idx + 1,
+            })),
+          );
+          trace.tokensUsed =
+            (trace.tokensUsed || 0) + (agentTrace.totalTokensUsed || 0);
 
-        trace.tokensUsed = 1800;
-        return { actionsGenerated: 12 };
+          // Save to store
+          useCrisisStore.getState().setActionPlan(crisis.id, plan);
+          actionPlansList.push(plan);
+          totalActionsGenerated += plan.actions.length;
+        }
+
+        return { actionsGenerated: totalActionsGenerated };
       });
 
       // Stage 4: Simulation
-      await this.runAgent('simulation', pipelineId, async (trace) => {
-        trace.steps.push({
-          step: 1,
-          action: 'SIMULATE',
-          title: 'Simulating response execution',
-          input: '12 coordinated actions',
-          output: 'Simulation running...',
-          timestamp: new Date().toISOString(),
-          durationMs: 1000,
-        });
+      await this.runAgent("simulation", pipelineId, async (trace) => {
+        const agent = new SimulationAgent(pipelineId);
+        let overallImprovementSum = 0;
 
-        await this.delay(1500);
+        for (let i = 0; i < detectedCrises.length; i++) {
+          const crisis = detectedCrises[i];
+          const plan = actionPlansList[i];
+          if (!plan) continue;
 
-        trace.steps.push({
-          step: 2,
-          action: 'EVALUATE',
-          title: 'Computing outcome metrics',
-          input: 'Simulation results',
-          output: '63% overall improvement projected',
-          timestamp: new Date().toISOString(),
-          durationMs: 500,
-        });
+          const { result, trace: agentTrace } = await agent.simulate(
+            crisis,
+            plan,
+          );
 
-        trace.tokensUsed = 1500;
-        return { improvement: 63 };
+          // Accumulate steps and tokens
+          trace.steps.push(
+            ...agentTrace.steps.map((step, idx) => ({
+              ...step,
+              step: trace.steps.length + idx + 1,
+            })),
+          );
+          trace.tokensUsed =
+            (trace.tokensUsed || 0) + (agentTrace.totalTokensUsed || 0);
+
+          // Save to store
+          useCrisisStore.getState().setSimulationResult(crisis.id, result);
+          overallImprovementSum += result.outcomeMetrics.overallEffectiveness;
+        }
+
+        const avgImprovement =
+          detectedCrises.length > 0
+            ? Math.round(overallImprovementSum / detectedCrises.length)
+            : 0;
+        return { improvement: avgImprovement };
       });
 
       // Complete pipeline
       agentStore.completePipeline();
+      console.log(`\n🎉 [AlertIQ] CIRO Pipeline Run Successfully Completed!`);
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+      const errorMessage =
+        error instanceof Error ? error.message : "Unknown error";
       agentStore.failPipeline(errorMessage);
-      console.error('[Orchestrator] Pipeline failed:', errorMessage);
+      console.error("[Orchestrator] Pipeline failed:", errorMessage);
     } finally {
       this.isRunning = false;
     }
@@ -196,17 +208,31 @@ export class AgentOrchestrator {
 
     // Set current agent and add trace
     agentStore.setCurrentAgent(agentName);
-    trace.status = 'running';
+    trace.status = "running";
     agentStore.addTrace(trace);
+
+    console.log(`\n==================================================`);
+    console.log(
+      `🚀 [AgentOrchestrator] Starting Agent: ${agentName.toUpperCase()}`,
+    );
+    console.log(`==================================================`);
 
     try {
       const result = await executor(trace);
-      trace.status = 'completed';
+      trace.status = "completed";
       trace.completedAt = Date.now();
       trace.duration = Number(trace.completedAt) - Number(trace.startedAt);
 
+      console.log(
+        `✅ [AgentOrchestrator] Completed Agent: ${agentName.toUpperCase()} in ${trace.duration}ms`,
+      );
+      console.log(`📊 Result: ${JSON.stringify(result)}`);
+      console.log(
+        `🧠 Tokens Used: ${trace.tokensUsed || 0} | Steps Taken: ${trace.steps.length}`,
+      );
+
       agentStore.updateTrace(trace.id, {
-        status: 'completed',
+        status: "completed",
         completedAt: trace.completedAt,
         duration: trace.duration,
         steps: trace.steps,
@@ -215,11 +241,16 @@ export class AgentOrchestrator {
 
       agentStore.completeAgent(agentName);
     } catch (error) {
-      trace.status = 'error';
-      trace.error = error instanceof Error ? error.message : 'Unknown error';
+      trace.status = "error";
+      trace.error = error instanceof Error ? error.message : "Unknown error";
+
+      console.error(
+        `❌ [AgentOrchestrator] Failed Agent: ${agentName.toUpperCase()}`,
+      );
+      console.error(`❌ Error Details:`, trace.error);
 
       agentStore.updateTrace(trace.id, {
-        status: 'error',
+        status: "error",
         error: trace.error,
       });
 
@@ -235,13 +266,13 @@ export class AgentOrchestrator {
     agentStore.startPipeline();
     const pipelineId = useAgentStore.getState().pipelineId!;
 
-    await this.runAgent('crisis_detection', pipelineId, async (trace) => {
+    await this.runAgent("crisis_detection", pipelineId, async (trace) => {
       trace.steps.push({
         step: 1,
-        action: 'DETECT',
-        title: 'Analyzing existing signals for crisis patterns',
-        input: 'Existing processed signals',
-        output: 'Detection complete',
+        action: "DETECT",
+        title: "Analyzing existing signals for crisis patterns",
+        input: "Existing processed signals",
+        output: "Detection complete",
         timestamp: new Date().toISOString(),
         durationMs: 1500,
       });
@@ -261,13 +292,13 @@ export class AgentOrchestrator {
     agentStore.startPipeline();
     const pipelineId = useAgentStore.getState().pipelineId!;
 
-    await this.runAgent('simulation', pipelineId, async (trace) => {
+    await this.runAgent("simulation", pipelineId, async (trace) => {
       trace.steps.push({
         step: 1,
-        action: 'SIMULATE',
-        title: 'Running standalone simulation',
-        input: 'Existing action plan',
-        output: 'Simulation complete',
+        action: "SIMULATE",
+        title: "Running standalone simulation",
+        input: "Existing action plan",
+        output: "Simulation complete",
         timestamp: new Date().toISOString(),
         durationMs: 2000,
       });
@@ -277,6 +308,91 @@ export class AgentOrchestrator {
     });
 
     agentStore.completePipeline();
+  }
+
+  /**
+   * Run the citizen verification pipeline
+   */
+  async verifyUserReport(ticket: ReportTicket): Promise<void> {
+    const agentStore = useAgentStore.getState();
+    const reportStore = useReportStore.getState();
+
+    agentStore.startPipeline();
+    const pipelineId = agentStore.pipelineId!;
+
+    reportStore.updateReport(ticket.id, {
+      pipelineId,
+      verificationStage: "classifying",
+    });
+
+    console.log(
+      `\n🚨 [AlertIQ] Initiating Report Verification (Ticket: ${ticket.id})`,
+    );
+
+    try {
+      await this.runAgent("crisis_detection", pipelineId, async (trace) => {
+        const agent = new CorroborationAgent(pipelineId);
+        const result = await agent.verify(ticket);
+
+        trace.steps = result.trace.steps;
+        trace.tokensUsed = result.trace.tokensUsed;
+
+        // Update Ticket
+        reportStore.updateReport(ticket.id, {
+          status: result.verdict,
+          confidence: result.confidence,
+          reasoning: result.reasoning,
+          coordinates: result.coordinates,
+          verificationStage: result.verdict,
+          evidence: result.trace.steps.map(
+            (step) => `${step.title ?? step.action}: ${step.output}`,
+          ),
+        });
+
+        // If corroborated, escalate to Crisis Store!
+        if (result.verdict === "corroborated") {
+          reportStore.updateReport(ticket.id, {
+            verificationStage: "corroborated",
+          });
+          useCrisisStore.getState().addCrisis({
+            id: `crisis-corrob-${ticket.id}`,
+            type: ticket.category,
+            title: `Verified: ${ticket.category.toUpperCase()} at ${ticket.location}`,
+            description: ticket.description,
+            severity: ticket.severity as any,
+            location: {
+              latitude: result.coordinates?.latitude ?? 33.6844,
+              longitude: result.coordinates?.longitude ?? 73.0479,
+              name: ticket.location,
+            },
+            affectedArea: {
+              sectors: [ticket.location],
+              radiusKm: 2,
+              estimatedPopulation: 5000,
+            },
+            confidence: result.confidence,
+            startTime: new Date().toISOString(),
+            status: "active",
+            signals: [],
+            signalCount: 1,
+            lastUpdated: new Date().toISOString(),
+            explanation: result.reasoning,
+            tags: [ticket.category, "user_report"],
+          });
+        }
+
+        return result;
+      });
+
+      agentStore.completePipeline();
+    } catch (error) {
+      console.error("[Orchestrator] Verification failed:", error);
+      reportStore.updateReport(ticket.id, {
+        status: "unverified",
+        reasoning: "Verification failed due to system error.",
+      });
+      agentStore.failPipeline("Verification failed");
+    }
   }
 
   private delay(ms: number): Promise<void> {

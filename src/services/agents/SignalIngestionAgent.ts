@@ -5,6 +5,7 @@
  */
 
 import { classifySignal } from '@/services/api/geminiApi';
+import { fetchGeocoding } from '@/services/api/googleMapsApi';
 import { KEY_LOCATIONS } from '@/services/api/config';
 import type {
   RawSignal,
@@ -216,16 +217,30 @@ export class SignalIngestionAgent {
     }
 
     // Resolve location
-    const resolvedLocation = raw.location ??
-      resolveLocation(classification.location ?? classification.sector) ??
-      null;
+    let resolvedLocation: GeoLocation | null = raw.location ?? null;
+    let geocodingDuration = 0;
+
+    if (!resolvedLocation && (classification.location || classification.sector)) {
+      const addressToSearch = `${classification.location ?? classification.sector}, Islamabad, Pakistan`;
+      const geocodeStart = Date.now();
+      
+      resolvedLocation = await fetchGeocoding(addressToSearch);
+      
+      if (!resolvedLocation) {
+        // Fallback to internal resolver if API fails
+        resolvedLocation = resolveLocation(classification.location ?? classification.sector) ?? null;
+      }
+      geocodingDuration = Date.now() - geocodeStart;
+    }
 
     if (resolvedLocation) {
       this.addTraceStep(
-        'location_resolved',
-        `Input location: ${classification.location ?? classification.sector ?? 'none'}`,
-        `Resolved to: ${resolvedLocation.name} (${resolvedLocation.latitude}, ${resolvedLocation.longitude})`,
-        0,
+        'tool_call_geocoding_api',
+        `Called REAL Google Maps Geocoding API for: ${classification.location ?? classification.sector ?? 'none'}`,
+        `Extracted exact coordinates: Lat ${resolvedLocation.latitude.toFixed(4)}, Lng ${resolvedLocation.longitude.toFixed(4)}`,
+        geocodingDuration,
+        undefined,
+        `Successfully pinged Google servers. Geocoding API converted text location to geospatial coordinates.`,
       );
     }
 

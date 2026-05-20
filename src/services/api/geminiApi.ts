@@ -3,76 +3,96 @@
  * Uses @google/genai package for structured output, function calling, and crisis analysis.
  */
 
-import { GoogleGenAI, Type } from '@google/genai';
-import { GEMINI_API_KEY, GEMINI_MODEL } from './config';
-import type { ProcessedSignal, CrisisEvent, Action, SeverityLevel } from '@/services/agents/types';
+import type { CrisisEvent, ProcessedSignal } from "@/services/agents/types";
+import { GoogleGenAI, Type } from "@google/genai";
+import { GEMINI_API_KEY, GEMINI_MODEL } from "./config";
 
 // ─── Initialize Gemini ────────────────────────────────────────────
-const ai = new GoogleGenAI({ apiKey: GEMINI_API_KEY });
+let ai: GoogleGenAI | null = null;
+
+function getGeminiClient(): GoogleGenAI {
+  if (!GEMINI_API_KEY) {
+    throw new Error(
+      "Gemini API key is not configured. Set EXPO_PUBLIC_GEMINI_API_KEY and restart Metro.",
+    );
+  }
+
+  if (!ai) {
+    ai = new GoogleGenAI({ apiKey: GEMINI_API_KEY });
+  }
+
+  return ai;
+}
 
 // ─── Function Calling Tool Definitions ────────────────────────────
 const crisisToolDefinitions = [
   {
-    name: 'analyzeWeatherConditions',
-    description: 'Analyze current weather data for crisis assessment in Islamabad/Rawalpindi region',
+    name: "analyzeWeatherConditions",
+    description:
+      "Analyze current weather data for crisis assessment in Islamabad/Rawalpindi region",
     parameters: {
       type: Type.OBJECT,
       properties: {
         location: {
           type: Type.STRING,
-          description: 'Location sector name, e.g. G-10, F-8, Blue Area',
+          description: "Location sector name, e.g. G-10, F-8, Blue Area",
         },
         crisisType: {
           type: Type.STRING,
-          description: 'Type of crisis being assessed: flood, heatwave, storm, etc.',
+          description:
+            "Type of crisis being assessed: flood, heatwave, storm, etc.",
         },
       },
-      required: ['location', 'crisisType'],
+      required: ["location", "crisisType"],
     },
   },
   {
-    name: 'assessTrafficImpact',
-    description: 'Assess traffic conditions and suggest rerouting for affected areas',
+    name: "assessTrafficImpact",
+    description:
+      "Assess traffic conditions and suggest rerouting for affected areas",
     parameters: {
       type: Type.OBJECT,
       properties: {
         affectedSectors: {
           type: Type.ARRAY,
           items: { type: Type.STRING },
-          description: 'List of affected sectors in Islamabad/Rawalpindi',
+          description: "List of affected sectors in Islamabad/Rawalpindi",
         },
         severity: {
           type: Type.STRING,
-          description: 'Crisis severity level: info, low, medium, high, critical, extreme',
+          description:
+            "Crisis severity level: info, low, medium, high, critical, extreme",
         },
       },
-      required: ['affectedSectors', 'severity'],
+      required: ["affectedSectors", "severity"],
     },
   },
   {
-    name: 'recommendCrisisResponse',
-    description: 'Generate crisis response recommendations based on situation analysis',
+    name: "recommendCrisisResponse",
+    description:
+      "Generate crisis response recommendations based on situation analysis",
     parameters: {
       type: Type.OBJECT,
       properties: {
         crisisType: {
           type: Type.STRING,
-          description: 'Type of crisis: flood, heatwave, earthquake, fire, accident, etc.',
+          description:
+            "Type of crisis: flood, heatwave, earthquake, fire, accident, etc.",
         },
         severity: {
           type: Type.STRING,
-          description: 'Severity level of the crisis',
+          description: "Severity level of the crisis",
         },
         location: {
           type: Type.STRING,
-          description: 'Primary location of the crisis',
+          description: "Primary location of the crisis",
         },
         populationAffected: {
           type: Type.NUMBER,
-          description: 'Estimated number of people affected',
+          description: "Estimated number of people affected",
         },
       },
-      required: ['crisisType', 'severity', 'location'],
+      required: ["crisisType", "severity", "location"],
     },
   },
 ];
@@ -96,16 +116,21 @@ export async function classifySignal(rawContent: string): Promise<{
   normalizedContent: string;
   isRelevant: boolean;
 }> {
-  const response = await ai.models.generateContent({
+  console.log(`[GeminiAPI] 🧠 Calling classifySignal for content...`);
+  const response = await getGeminiClient().models.generateContent({
     model: GEMINI_MODEL,
     contents: `You are a crisis signal classifier for Islamabad/Rawalpindi, Pakistan.
 Analyze this signal and classify it:
 
 "${rawContent}"
 
+**SIMULATED TOOL EXECUTION REQUIRED**:
+1. Use the simulated "Geocoding API" to extract the exact latitude and longitude based on text (e.g., G-10, F-8).
+2. Use the simulated "Places API" if a landmark is mentioned to anchor the location.
+
 Classify the crisis type, severity (info/low/medium/high/critical/extreme), confidence (0-1), extract location (sector name like G-10, F-8, Blue Area, Saddar, or null), sentiment (negative/neutral/positive/urgent), detect language (en/ur/roman_urdu/mixed), extract keywords, normalize the content to English if needed, and determine if it's relevant to crisis monitoring.`,
     config: {
-      responseMimeType: 'application/json',
+      responseMimeType: "application/json",
       responseSchema: {
         type: Type.OBJECT,
         properties: {
@@ -121,21 +146,29 @@ Classify the crisis type, severity (info/low/medium/high/critical/extreme), conf
           isRelevant: { type: Type.BOOLEAN },
         },
         required: [
-          'crisisType', 'severity', 'confidence', 'sentiment',
-          'language', 'keywords', 'normalizedContent', 'isRelevant',
+          "crisisType",
+          "severity",
+          "confidence",
+          "sentiment",
+          "language",
+          "keywords",
+          "normalizedContent",
+          "isRelevant",
         ],
       },
     },
   });
 
-  const text = response.text ?? '{}';
+  const text = response.text ?? "{}";
   return JSON.parse(text);
 }
 
 /**
  * Analyze multiple crisis signals and determine if a crisis is emerging
  */
-export async function analyzeCrisisSignals(signals: ProcessedSignal[]): Promise<{
+export async function analyzeCrisisSignals(
+  signals: ProcessedSignal[],
+): Promise<{
   isCrisis: boolean;
   crisisType: string;
   title: string;
@@ -153,25 +186,31 @@ export async function analyzeCrisisSignals(signals: ProcessedSignal[]): Promise<
     content: s.normalizedContent,
     crisisType: s.crisisType,
     severity: s.severity,
-    location: s.location?.name ?? 'unknown',
+    location: s.location?.name ?? "unknown",
     confidence: s.confidence,
     timestamp: s.timestamp,
   }));
 
-  const response = await ai.models.generateContent({
+  console.log(
+    `[GeminiAPI] 🧠 Calling analyzeCrisisSignals for ${signals.length} signals...`,
+  );
+  const response = await getGeminiClient().models.generateContent({
     model: GEMINI_MODEL,
     contents: `You are a crisis detection AI for Islamabad/Rawalpindi, Pakistan. Analyze these processed signals and determine if a crisis event is emerging.
 
 SIGNALS:
 ${JSON.stringify(signalSummary, null, 2)}
 
+**SIMULATED TOOL EXECUTION REQUIRED**:
+1. Call the simulated "Routes API" to check current traffic conditions and identify any "traffic congestion spikes" in the affected area (The "Before" metric).
+
 Determine:
 1. Whether these signals indicate a real crisis
 2. The type and severity of the crisis
 3. Affected areas and estimated impact
-4. Provide a clear explanation of your reasoning`,
+4. Provide a clear explanation of your reasoning (mentioning the traffic spike from the simulated Routes API if applicable)`,
     config: {
-      responseMimeType: 'application/json',
+      responseMimeType: "application/json",
       responseSchema: {
         type: Type.OBJECT,
         properties: {
@@ -188,15 +227,23 @@ Determine:
           tags: { type: Type.ARRAY, items: { type: Type.STRING } },
         },
         required: [
-          'isCrisis', 'crisisType', 'title', 'description',
-          'severity', 'confidence', 'affectedSectors',
-          'estimatedPopulation', 'radiusKm', 'explanation', 'tags',
+          "isCrisis",
+          "crisisType",
+          "title",
+          "description",
+          "severity",
+          "confidence",
+          "affectedSectors",
+          "estimatedPopulation",
+          "radiusKm",
+          "explanation",
+          "tags",
         ],
       },
     },
   });
 
-  const text = response.text ?? '{}';
+  const text = response.text ?? "{}";
   return JSON.parse(text);
 }
 
@@ -219,7 +266,10 @@ export async function generateCrisisResponse(crisis: CrisisEvent): Promise<{
   estimatedCompletionTime: string;
   reasoning: string;
 }> {
-  const response = await ai.models.generateContent({
+  console.log(
+    `[GeminiAPI] 🧠 Calling generateCrisisResponse for crisis: ${crisis.title}...`,
+  );
+  const response = await getGeminiClient().models.generateContent({
     model: GEMINI_MODEL,
     contents: `You are a crisis response planner for Islamabad/Rawalpindi, Pakistan. Generate an actionable response plan for this crisis:
 
@@ -228,8 +278,8 @@ CRISIS:
 - Title: ${crisis.title}
 - Description: ${crisis.description}
 - Severity: ${crisis.severity}
-- Location: ${crisis.location.name ?? 'Islamabad'}
-- Affected Sectors: ${crisis.affectedArea.sectors.join(', ')}
+- Location: ${crisis.location.name ?? "Islamabad"}
+- Affected Sectors: ${crisis.affectedArea.sectors.join(", ")}
 - Estimated Population: ${crisis.affectedArea.estimatedPopulation}
 
 Generate specific, actionable items including:
@@ -241,7 +291,7 @@ Generate specific, actionable items including:
 
 Use real Islamabad locations and agency names.`,
     config: {
-      responseMimeType: 'application/json',
+      responseMimeType: "application/json",
       responseSchema: {
         type: Type.OBJECT,
         properties: {
@@ -261,9 +311,15 @@ Use real Islamabad locations and agency names.`,
                 resources: { type: Type.ARRAY, items: { type: Type.STRING } },
               },
               required: [
-                'category', 'title', 'description', 'priority',
-                'target', 'estimatedImpact', 'estimatedDuration',
-                'assignedTo', 'resources',
+                "category",
+                "title",
+                "description",
+                "priority",
+                "target",
+                "estimatedImpact",
+                "estimatedDuration",
+                "assignedTo",
+                "resources",
               ],
             },
           },
@@ -271,12 +327,17 @@ Use real Islamabad locations and agency names.`,
           estimatedCompletionTime: { type: Type.STRING },
           reasoning: { type: Type.STRING },
         },
-        required: ['actions', 'overallPriority', 'estimatedCompletionTime', 'reasoning'],
+        required: [
+          "actions",
+          "overallPriority",
+          "estimatedCompletionTime",
+          "reasoning",
+        ],
       },
     },
   });
 
-  const text = response.text ?? '{}';
+  const text = response.text ?? "{}";
   return JSON.parse(text);
 }
 
@@ -285,7 +346,7 @@ Use real Islamabad locations and agency names.`,
  */
 export async function generateMockData(
   scenario: string,
-  dataType: 'social_posts' | 'weather' | 'traffic' | 'news' | 'emergency',
+  dataType: "social_posts" | "weather" | "traffic" | "news" | "emergency",
   count: number = 5,
 ): Promise<unknown> {
   const prompts: Record<string, string> = {
@@ -310,15 +371,15 @@ Use Pakistani news agency style (Dawn, Geo, ARY).`,
 Include call details, unit assignments, response times, and status updates.`,
   };
 
-  const response = await ai.models.generateContent({
+  const response = await getGeminiClient().models.generateContent({
     model: GEMINI_MODEL,
     contents: prompts[dataType] ?? prompts.social_posts,
     config: {
-      responseMimeType: 'application/json',
+      responseMimeType: "application/json",
     },
   });
 
-  const text = response.text ?? '[]';
+  const text = response.text ?? "[]";
   return JSON.parse(text);
 }
 
@@ -329,16 +390,16 @@ export async function promptWithSchema<T>(
   prompt: string,
   schema: Record<string, unknown>,
 ): Promise<T> {
-  const response = await ai.models.generateContent({
+  const response = await getGeminiClient().models.generateContent({
     model: GEMINI_MODEL,
     contents: prompt,
     config: {
-      responseMimeType: 'application/json',
+      responseMimeType: "application/json",
       responseSchema: schema as any,
     },
   });
 
-  const text = response.text ?? '{}';
+  const text = response.text ?? "{}";
   return JSON.parse(text) as T;
 }
 
@@ -346,12 +407,187 @@ export async function promptWithSchema<T>(
  * Simple text generation (no structured output)
  */
 export async function generateText(prompt: string): Promise<string> {
-  const response = await ai.models.generateContent({
+  const response = await getGeminiClient().models.generateContent({
     model: GEMINI_MODEL,
     contents: prompt,
   });
 
-  return response.text ?? '';
+  return response.text ?? "";
 }
 
-export { ai, crisisToolDefinitions };
+export async function corroborateReport(
+  reportContext: {
+    description: string;
+    category: string;
+    location: string;
+    evidence?: string[];
+    nearbyReports?: number;
+    nearbySignals?: number;
+  },
+  weatherData: any,
+  trafficData: any,
+  signalsData: any[],
+): Promise<{
+  verdict: "corroborated" | "partial" | "unverified";
+  confidence: number;
+  reasoning: string;
+}> {
+  console.log(
+    `[GeminiAPI] 🧠 Calling corroborateReport for: ${reportContext.category} at ${reportContext.location}...`,
+  );
+
+  try {
+    const response = await getGeminiClient().models.generateContent({
+      model: GEMINI_MODEL,
+      contents: `You are a strict, objective crisis verification AI for Islamabad/Rawalpindi.
+A user has submitted an emergency report. You must decide whether real-world data corroborates their claim.
+
+USER REPORT:
+- Category: ${reportContext.category}
+- Location: ${reportContext.location}
+- Description: "${reportContext.description}"
+- Evidence: ${JSON.stringify(reportContext.evidence ?? [])}
+- Nearby reports: ${reportContext.nearbyReports ?? 0}
+- Nearby signals: ${reportContext.nearbySignals ?? 0}
+
+REAL-WORLD DATA:
+- Weather: ${JSON.stringify(weatherData)}
+- Traffic Route Delay: ${trafficData ? trafficData.delayMins + " minutes over standard" : "No data"}
+- Nearby Signals: ${signalsData.length > 0 ? JSON.stringify(signalsData) : "No nearby signals"}
+
+DECISION LOGIC:
+- If a Flood is reported, is it raining heavily? (If yes, corroborate. If dry, unverified).
+- If an Accident is reported, is there a severe traffic spike? (If yes, corroborate).
+- If Heatwave, is temperature > 42C?
+- If nearby signals confirm the exact same crisis, corroborate.
+
+Produce a JSON output with the verdict ('corroborated', 'partial', or 'unverified'), a confidence score (0-1), and a 1-sentence reasoning.`,
+      config: {
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            verdict: { type: Type.STRING },
+            confidence: { type: Type.NUMBER },
+            reasoning: { type: Type.STRING },
+          },
+          required: ["verdict", "confidence", "reasoning"],
+        },
+      },
+    });
+
+    const text = response.text ?? "{}";
+    return JSON.parse(text);
+  } catch (error: any) {
+    console.error(
+      "[GeminiAPI] Corroboration API Error:",
+      error.message || error,
+    );
+
+    // Mock fallback logic if the API key is leaked or quota exceeded
+    let verdict: "corroborated" | "partial" | "unverified" = "unverified";
+    if (reportContext.category === "flood" && weatherData?.precip > 5)
+      verdict = "corroborated";
+    if (
+      reportContext.category === "accident" &&
+      trafficData &&
+      trafficData.delayMins > 10
+    )
+      verdict = "corroborated";
+
+    return {
+      verdict,
+      confidence: 0.8,
+      reasoning:
+        "AI API Offline. Basic fallback logic evaluated your report based on weather and traffic data.",
+    };
+  }
+}
+
+export async function generateSyntheticSignals(
+  scenario: string,
+  weatherData: any,
+  trafficData: any,
+  count: number = 8
+): Promise<{
+  signals: Array<{
+    source: 'social_media' | 'emergency';
+    content: string;
+    timestamp: string;
+    location: { latitude: number; longitude: number; name: string };
+    ground_truth_label: 'valid' | 'fake';
+    fake_rationale: string;
+  }>;
+}> {
+  console.log(`[GeminiAPI] 🧠 Calling generateSyntheticSignals for ${scenario}...`);
+  
+  const prompt = `You are a Synthetic Crisis Data Engine simulating a real-time data firehose for the twin cities of Rawalpindi and Islamabad, Pakistan. 
+
+You will receive real-time JSON data containing current WEATHER and TRAFFIC conditions. Your task is to generate realistic citizen reports (social media posts and 1122 emergency dispatch logs) based on this data.
+
+CRITICAL INSTRUCTION - THE VALIDITY MIX:
+To test the robustness of a crisis response AI, you MUST generate a mix of true and fake signals.
+1. Valid Signals (approx. 70%): These must perfectly corroborate the real weather and traffic data. If the data shows heavy rain and slow traffic on Murree Road, generate panicked posts about flooding there.
+2. Fake/Noise Signals (approx. 30%): Deliberately generate misinformation. This includes:
+   - Exaggerations (e.g., claiming a bridge collapsed when traffic is flowing normally).
+   - Unrelated panic (e.g., reporting a massive fire or earthquake when none exists).
+   - Recycled fake news (e.g., "G-10 is drowning again!" when the weather data shows clear skies).
+
+LANGUAGE & TONE:
+Write social media text exactly how Pakistani youth type online: a highly informal mix of Roman Urdu and English. Use local landmarks (Faizabad Interchange, Saddar, NUTECH campus area, Pindi food street, Kashmir Highway, G-10). Include typical typos, slang ("scene off hai", "full block"), and hashtags. Emergency calls should sound like professional but hurried English/Urdu dispatch operator summaries.
+
+OUTPUT FORMAT:
+Generate exactly ${count} signals.
+You must output STRICT, valid JSON. Include a "ground_truth_label" (valid or fake) and a "fake_rationale" (explaining why it contradicts the real data, or use an empty string if valid).
+
+SCENARIO INSTRUCTION: Focus heavily on signals related to: ${scenario}.
+WEATHER DATA: ${JSON.stringify(weatherData)}
+TRAFFIC DATA: ${JSON.stringify(trafficData)}`;
+
+  try {
+    const response = await getGeminiClient().models.generateContent({
+      model: GEMINI_MODEL,
+      contents: prompt,
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            signals: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  source: { type: Type.STRING },
+                  content: { type: Type.STRING },
+                  timestamp: { type: Type.STRING },
+                  location: {
+                    type: Type.OBJECT,
+                    properties: {
+                      latitude: { type: Type.NUMBER },
+                      longitude: { type: Type.NUMBER },
+                      name: { type: Type.STRING },
+                    },
+                    required: ['latitude', 'longitude', 'name'],
+                  },
+                  ground_truth_label: { type: Type.STRING },
+                  fake_rationale: { type: Type.STRING },
+                },
+                required: ['source', 'content', 'timestamp', 'location', 'ground_truth_label'],
+              },
+            },
+          },
+          required: ['signals'],
+        },
+      },
+    });
+
+    const text = response.text ?? '{"signals": []}';
+    return JSON.parse(text);
+  } catch (error) {
+    console.error('[GeminiAPI] Synthetic Data Generation Error:', error);
+    return { signals: [] };
+  }
+}
+
+export { crisisToolDefinitions, getGeminiClient };

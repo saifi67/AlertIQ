@@ -8,7 +8,7 @@
     "scheme": "alertiq",
     "userInterfaceStyle": "automatic",
     "ios": {
-      "icon": "./assets/expo.icon",
+      "icon": "./assets/images/icon.png",
       "supportsTablet": true,
       "bundleIdentifier": "com.alertiq.ciro",
       "infoPlist": {
@@ -32,7 +32,7 @@
       ],
       "config": {
         "googleMaps": {
-          "apiKey": "PLACEHOLDER_GOOGLE_MAPS_KEY"
+          "apiKey": ""
         }
       }
     },
@@ -61,7 +61,7 @@
       [
         "react-native-maps",
         {
-          "androidGoogleMapsApiKey": "PLACEHOLDER_GOOGLE_MAPS_KEY"
+          "androidGoogleMapsApiKey": ""
         }
       ]
     ],
