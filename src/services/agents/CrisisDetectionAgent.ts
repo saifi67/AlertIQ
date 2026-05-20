@@ -1,0 +1,355 @@
+/**
+ * AlertIQ CIRO — Crisis Detection Agent
+ * Correlates processed signals, identifies crisis clusters,
+ * determines crisis type/confidence/severity using Gemini AI.
+ */
+
+import { analyzeCrisisSignals } from '@/services/api/geminiApi';
+import { KEY_LOCATIONS, ISLAMABAD_CENTER } from '@/services/api/config';
+import type {
+  ProcessedSignal,
+  CrisisEvent,
+  AgentTrace,
+  AgentTraceStep,
+  GeoLocation,
+  SeverityLevel,
+} from './types';
+
+// ─── Signal Clustering ────────────────────────────────────────────
+
+interface SignalCluster {
+  crisisType: string;
+  signals: ProcessedSignal[];
+  centroid: GeoLocation | null;
+  avgConfidence: number;
+  maxSeverity: SeverityLevel;
+}
+
+const SEVERITY_ORDER: SeverityLevel[] = ['info', 'low', 'medium', 'high', 'critical', 'extreme'];
+
+function compareSeverity(a: SeverityLevel, b: SeverityLevel): number {
+  return SEVERITY_ORDER.indexOf(a) - SEVERITY_ORDER.indexOf(b);
+}
+
+function maxSeverity(a: SeverityLevel, b: SeverityLevel): SeverityLevel {
+  return compareSeverity(a, b) >= 0 ? a : b;
+}
+
+function clusterSignals(signals: ProcessedSignal[]): SignalCluster[] {
+  const relevantSignals = signals.filter((s) => s.isRelevant && s.confidence > 0.3);
+  const typeGroups = new Map<string, ProcessedSignal[]>();
+
+  for (const signal of relevantSignals) {
+    const type = signal.crisisType.toLowerCase();
+    if (!typeGroups.has(type)) {
+      typeGroups.set(type, []);
+    }
+    typeGroups.get(type)!.push(signal);
+  }
+
+  const clusters: SignalCluster[] = [];
+
+  for (const [crisisType, groupSignals] of typeGroups) {
+    // Calculate centroid from signals with locations
+    const locatedSignals = groupSignals.filter((s) => s.location !== null);
+    let centroid: GeoLocation | null = null;
+
+    if (locatedSignals.length > 0) {
+      const avgLat = locatedSignals.reduce((sum, s) => sum + s.location!.latitude, 0) / locatedSignals.length;
+      const avgLon = locatedSignals.reduce((sum, s) => sum + s.location!.longitude, 0) / locatedSignals.length;
+
+      // Find the named location closest to centroid
+      const closestSignal = locatedSignals.reduce((closest, s) => {
+        const d1 = Math.abs(closest.location!.latitude - avgLat) + Math.abs(closest.location!.longitude - avgLon);
+        const d2 = Math.abs(s.location!.latitude - avgLat) + Math.abs(s.location!.longitude - avgLon);
+        return d2 < d1 ? s : closest;
+      });
+
+      centroid = {
+        latitude: avgLat,
+        longitude: avgLon,
+        name: closestSignal.location!.name,
+        sector: closestSignal.location!.sector,
+      };
+    }
+
+    const avgConfidence = groupSignals.reduce((sum, s) => sum + s.confidence, 0) / groupSignals.length;
+    let groupMaxSeverity: SeverityLevel = 'info';
+    for (const s of groupSignals) {
+      groupMaxSeverity = maxSeverity(groupMaxSeverity, s.severity);
+    }
+
+    clusters.push({
+      crisisType,
+      signals: groupSignals,
+      centroid,
+      avgConfidence,
+      maxSeverity: groupMaxSeverity,
+    });
+  }
+
+  // Sort by signal count descending — largest cluster first
+  clusters.sort((a, b) => b.signals.length - a.signals.length);
+  return clusters;
+}
+
+// ─── Fallback Crisis Detection ────────────────────────────────────
+
+function fallbackDetectCrisis(cluster: SignalCluster): {
+  isCrisis: boolean;
+  title: string;
+  description: string;
+  severity: SeverityLevel;
+  confidence: number;
+  affectedSectors: string[];
+  estimatedPopulation: number;
+  radiusKm: number;
+  explanation: string;
+  tags: string[];
+} {
+  const signalCount = cluster.signals.length;
+  const isCrisis = signalCount >= 2 || (signalCount >= 1 && compareSeverity(cluster.maxSeverity, 'high') >= 0);
+
+  const sectors = [
+    ...new Set(
+      cluster.signals
+        .filter((s) => s.location?.sector)
+        .map((s) => s.location!.sector!),
+    ),
+  ];
+
+  const typeLabels: Record<string, string> = {
+    flood: 'Urban Flooding',
+    heatwave: 'Heatwave Emergency',
+    accident: 'Major Road Accident',
+    fire: 'Fire Emergency',
+    earthquake: 'Earthquake',
+    roadBlock: 'Road Blockage',
+    infrastructure: 'Infrastructure Failure',
+  };
+
+  const title = `${typeLabels[cluster.crisisType] ?? 'Crisis Event'} — ${sectors.join(', ') || 'Islamabad'}`;
+  const description = `${signalCount} signals detected indicating ${cluster.crisisType} in ${sectors.join(', ') || 'Islamabad area'}. Maximum severity: ${cluster.maxSeverity}. Average confidence: ${(cluster.avgConfidence * 100).toFixed(0)}%.`;
+
+  return {
+    isCrisis,
+    title,
+    description,
+    severity: cluster.maxSeverity,
+    confidence: Math.min(cluster.avgConfidence + signalCount * 0.05, 0.95),
+    affectedSectors: sectors.length > 0 ? sectors : ['Islamabad'],
+    estimatedPopulation: estimatePopulation(sectors),
+    radiusKm: Math.max(1, sectors.length * 2),
+    explanation: `Detected ${signalCount} correlated signals about ${cluster.crisisType}. ${sectors.length} sectors affected. Severity escalated to ${cluster.maxSeverity} based on signal analysis. ${isCrisis ? 'Crisis threshold met.' : 'Below crisis threshold.'}`,
+    tags: [cluster.crisisType, ...sectors, cluster.maxSeverity],
+  };
+}
+
+function estimatePopulation(sectors: string[]): number {
+  const sectorPopulations: Record<string, number> = {
+    'G-10': 45000,
+    'F-8': 38000,
+    'Blue Area': 25000,
+    'Saddar': 120000,
+    'I-8': 42000,
+    'E-11': 30000,
+    'G-7': 35000,
+    'Rawalpindi': 200000,
+    Islamabad: 100000,
+  };
+
+  let total = 0;
+  for (const sector of sectors) {
+    total += sectorPopulations[sector] ?? 20000;
+  }
+  return total;
+}
+
+// ─── Main Agent ───────────────────────────────────────────────────
+
+export class CrisisDetectionAgent {
+  private sessionId: string;
+  private traceSteps: AgentTraceStep[] = [];
+  private startTime: number = 0;
+
+  constructor(sessionId: string) {
+    this.sessionId = sessionId;
+  }
+
+  /**
+   * Analyze processed signals and detect crisis events
+   */
+  async detectCrises(signals: ProcessedSignal[]): Promise<{
+    crises: CrisisEvent[];
+    trace: AgentTrace;
+  }> {
+    this.startTime = Date.now();
+    this.traceSteps = [];
+
+    this.addTraceStep(
+      'detection_start',
+      `Analyzing ${signals.length} processed signals`,
+      '',
+      0,
+      undefined,
+      `Starting crisis detection analysis. ${signals.filter((s) => s.isRelevant).length} signals are marked as relevant.`,
+    );
+
+    // Step 1: Cluster signals
+    const clusterStart = Date.now();
+    const clusters = clusterSignals(signals);
+
+    this.addTraceStep(
+      'signal_clustering',
+      `${signals.length} signals input`,
+      `${clusters.length} clusters identified: ${clusters.map((c) => `${c.crisisType}(${c.signals.length})`).join(', ')}`,
+      Date.now() - clusterStart,
+      undefined,
+      `Clustered signals by crisis type. Largest cluster: ${clusters[0]?.crisisType ?? 'none'} with ${clusters[0]?.signals.length ?? 0} signals.`,
+    );
+
+    // Step 2: Analyze each cluster
+    const crises: CrisisEvent[] = [];
+
+    for (const cluster of clusters) {
+      if (cluster.signals.length === 0) continue;
+
+      const crisisId = `crisis-${cluster.crisisType}-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+      let detection: ReturnType<typeof fallbackDetectCrisis> extends Promise<infer T> ? T : ReturnType<typeof fallbackDetectCrisis>;
+
+      try {
+        // Try Gemini analysis
+        const geminiStart = Date.now();
+        const geminiResult = await analyzeCrisisSignals(cluster.signals);
+
+        detection = {
+          ...geminiResult,
+          severity: geminiResult.severity as SeverityLevel,
+        };
+
+        this.addTraceStep(
+          'gemini_analysis',
+          `Analyzing cluster: ${cluster.crisisType} (${cluster.signals.length} signals)`,
+          `Gemini result — Crisis: ${geminiResult.isCrisis}, Type: ${geminiResult.crisisType}, Severity: ${geminiResult.severity}, Confidence: ${geminiResult.confidence}`,
+          Date.now() - geminiStart,
+          undefined,
+          geminiResult.explanation,
+        );
+      } catch (error) {
+        // Fallback to rule-based detection
+        detection = fallbackDetectCrisis(cluster);
+
+        this.addTraceStep(
+          'fallback_analysis',
+          `Gemini unavailable. Using rule-based detection for cluster: ${cluster.crisisType}`,
+          `Fallback result — Crisis: ${detection.isCrisis}, Severity: ${detection.severity}`,
+          0,
+          undefined,
+          detection.explanation,
+        );
+      }
+
+      if (detection.isCrisis) {
+        const now = new Date().toISOString();
+        const crisis: CrisisEvent = {
+          id: crisisId,
+          type: cluster.crisisType,
+          title: detection.title,
+          description: detection.description,
+          severity: SEVERITY_ORDER.includes(detection.severity as SeverityLevel)
+            ? (detection.severity as SeverityLevel)
+            : cluster.maxSeverity,
+          confidence: detection.confidence,
+          location: cluster.centroid ?? { ...ISLAMABAD_CENTER },
+          affectedArea: {
+            radiusKm: detection.radiusKm,
+            sectors: detection.affectedSectors,
+            estimatedPopulation: detection.estimatedPopulation,
+          },
+          signals: cluster.signals,
+          signalCount: cluster.signals.length,
+          startTime: cluster.signals.reduce(
+            (earliest, s) => (s.timestamp < earliest ? s.timestamp : earliest),
+            cluster.signals[0].timestamp,
+          ),
+          lastUpdated: now,
+          status: 'detected',
+          explanation: detection.explanation,
+          tags: detection.tags,
+        };
+
+        crises.push(crisis);
+
+        this.addTraceStep(
+          'crisis_confirmed',
+          `Cluster ${cluster.crisisType}`,
+          `Crisis "${crisis.title}" detected with ${(crisis.confidence * 100).toFixed(0)}% confidence. ${crisis.affectedArea.sectors.join(', ')} affected.`,
+          0,
+          undefined,
+          `Crisis event created. Estimated ${crisis.affectedArea.estimatedPopulation.toLocaleString()} people potentially affected in ${crisis.affectedArea.radiusKm}km radius.`,
+        );
+      } else {
+        this.addTraceStep(
+          'below_threshold',
+          `Cluster ${cluster.crisisType} does not meet crisis threshold`,
+          `Confidence: ${detection.confidence}, signals: ${cluster.signals.length}`,
+          0,
+          undefined,
+          'Signal cluster did not meet the minimum threshold for crisis declaration. Continuing to monitor.',
+        );
+      }
+    }
+
+    const totalDuration = Date.now() - this.startTime;
+
+    this.addTraceStep(
+      'detection_complete',
+      `Analysis complete`,
+      `${crises.length} crisis events detected from ${clusters.length} signal clusters`,
+      totalDuration,
+      undefined,
+      `Crisis detection pipeline complete. Processed ${signals.length} signals → ${clusters.length} clusters → ${crises.length} confirmed crises. Total time: ${totalDuration}ms.`,
+    );
+
+    const trace = this.buildTrace(signals.length, crises.length);
+    return { crises, trace };
+  }
+
+  // ─── Internal Helpers ─────────────────────────────────────────
+
+  private addTraceStep(
+    action: string,
+    input: string,
+    output: string,
+    durationMs: number,
+    tokensUsed?: number,
+    reasoning?: string,
+  ) {
+    this.traceSteps.push({
+      timestamp: new Date().toISOString(),
+      action,
+      input,
+      output,
+      durationMs,
+      tokensUsed,
+      reasoning,
+    });
+  }
+
+  private buildTrace(inputCount: number, crisisCount: number): AgentTrace {
+    const now = new Date().toISOString();
+    return {
+      id: `trace-detection-${this.sessionId}-${Date.now()}`,
+      agentName: 'crisis_detection',
+      sessionId: this.sessionId,
+      startedAt: new Date(this.startTime).toISOString(),
+      completedAt: now,
+      status: 'success',
+      steps: this.traceSteps,
+      totalDurationMs: Date.now() - this.startTime,
+      totalTokensUsed: this.traceSteps.reduce((sum, s) => sum + (s.tokensUsed ?? 0), 0),
+      inputSummary: `${inputCount} processed signals analyzed`,
+      outputSummary: `${crisisCount} crisis events detected`,
+    };
+  }
+}
