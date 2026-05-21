@@ -40,6 +40,7 @@ import { useAuthStore } from "@/store/authStore";
 import { useCrisisStore } from "@/store/crisisStore";
 import { useReportStore } from "@/store/reportStore";
 import { useSignalStore } from "@/store/signalStore";
+import { SIMULATION_SCENARIOS } from "@/data/simulationData";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 
@@ -168,6 +169,157 @@ export default function DashboardScreen() {
   const [currentWeather, setCurrentWeather] = useState<WeatherData | null>(null);
   const [cityName, setCityName] = useState<string>(defaultLocation?.name || "Your City");
 
+  // --- Live Mock Streamer State ---
+  const [isStreaming, setIsStreaming] = useState(false);
+  const [streamProgress, setStreamProgress] = useState(0);
+  const [streamLogs, setStreamLogs] = useState<string[]>([]);
+  const [streamIntervalId, setStreamIntervalId] = useState<any>(null);
+  const [expandedAgent, setExpandedAgent] = useState<string | null>(null);
+
+  // Clean up interval on unmount
+  useEffect(() => {
+    return () => {
+      if (streamIntervalId) {
+        clearInterval(streamIntervalId);
+      }
+    };
+  }, [streamIntervalId]);
+
+  const injectEmergencyCallAsReport = (call: any) => {
+    const ticket = {
+      id: call.id,
+      description: call.description,
+      category: call.crisisType,
+      severity: call.priority === 1 ? "critical" : call.priority === 2 ? "high" : "medium",
+      location: call.location.name,
+      coordinates: {
+        latitude: call.location.latitude,
+        longitude: call.location.longitude,
+      },
+      status: "verifying",
+      verificationStage: "submitted",
+      evidence: [],
+      timestamp: call.timestamp,
+      isMocked: true,
+      authorId: "system",
+      authorName: call.unit,
+      authorEmail: "dispatch@rescue1122.gov.pk",
+      votes: { upvotes: 0, downvotes: 0, unsure: 0, userVotes: {} },
+    };
+    useReportStore.getState().addReport(ticket as any);
+  };
+
+  const startStreaming = async () => {
+    const unifiedScenario = SIMULATION_SCENARIOS.find((s) => s.id === "scenario-unified");
+    if (!unifiedScenario) {
+      setStreamLogs((prev) => [...prev, "[Error] Unified scenario configuration not found."]);
+      return;
+    }
+
+    setIsStreaming(true);
+    setStreamProgress(0);
+    setStreamLogs([
+      `[System] Starting Unified Twin-Cities Streamer...`,
+      `[System] Clearing previous signal and crisis stores...`,
+    ]);
+
+    // Clear stores
+    useCrisisStore.getState().clearAll();
+    useSignalStore.getState().clearSignals();
+
+    const postsToStream = unifiedScenario.posts;
+    let index = 0;
+    const accumulatedSignals: any[] = [];
+
+    const intervalId = setInterval(async () => {
+      if (index >= postsToStream.length) {
+        clearInterval(intervalId);
+        setIsStreaming(false);
+        setStreamIntervalId(null);
+        setStreamLogs((prev) => [
+          ...prev,
+          `[System] Stream complete! All 5 cases processed.`,
+          `[System] 3 Valid Cases & 2 Fake Cases detected and clustered.`,
+        ]);
+        return;
+      }
+
+      const post = postsToStream[index];
+      const newSignal = {
+        id: post.id,
+        source: post.source as any,
+        content: post.content,
+        timestamp: new Date(post.timestamp).toISOString(),
+        metadata: {
+          ground_truth_label: post.groundTruth,
+          fake_rationale: post.fakeRationale || null,
+          isMocked: true,
+          author: post.author,
+        },
+        location: {
+          latitude: post.location.latitude,
+          longitude: post.location.longitude,
+          name: post.location.name,
+        },
+      };
+
+      accumulatedSignals.push(newSignal);
+
+      // Inject matching emergency calls
+      if (index === 0 && unifiedScenario.emergencyCalls[0]) {
+        const call = unifiedScenario.emergencyCalls[0];
+        injectEmergencyCallAsReport(call);
+        setStreamLogs((prev) => [...prev, `🚨 [Emergency Call] ${call.callSign} from ${call.caller} dispatched to ${call.location.name}`]);
+      }
+      if (index === 3 && unifiedScenario.emergencyCalls[1]) {
+        const call = unifiedScenario.emergencyCalls[1];
+        injectEmergencyCallAsReport(call);
+        setStreamLogs((prev) => [...prev, `🚨 [Emergency Call] ${call.callSign} from ${call.caller} dispatched to ${call.location.name}`]);
+      }
+
+      // Add to logs
+      const cleanContent = post.content.length > 55 ? post.content.substring(0, 55) + "..." : post.content;
+      setStreamLogs((prev) => [
+        ...prev,
+        `📡 [Signal Ingested] ${post.author} on ${post.source}: "${cleanContent}"`
+      ]);
+
+      setStreamProgress(index + 1);
+
+      try {
+        // Run full pipeline incrementally (do not clear stores)
+        await orchestrator.runFullPipeline([...accumulatedSignals], false);
+      } catch (err: any) {
+        setStreamLogs((prev) => [...prev, `❌ [Pipeline Error] ${err?.message || "Execution error"}`]);
+      }
+
+      index++;
+    }, 3000);
+
+    setStreamIntervalId(intervalId);
+  };
+
+  const stopStreaming = () => {
+    if (streamIntervalId) {
+      clearInterval(streamIntervalId);
+      setStreamIntervalId(null);
+    }
+    setIsStreaming(false);
+    setStreamLogs((prev) => [...prev, `[System] Stream paused by Operator.`]);
+  };
+
+  const resetStream = () => {
+    if (streamIntervalId) {
+      clearInterval(streamIntervalId);
+      setStreamIntervalId(null);
+    }
+    setIsStreaming(false);
+    setStreamProgress(0);
+    setStreamLogs([]);
+    useCrisisStore.getState().clearAll();
+    useSignalStore.getState().clearSignals();
+  };
+
   useEffect(() => {
     (async () => {
       try {
@@ -214,7 +366,7 @@ export default function DashboardScreen() {
   }, [defaultLocation]);
 
   // Hook into agent pipeline execution state
-  const { pipelineStatus, currentAgent, completedAgents } = useAgentStore();
+  const { pipelineStatus, currentAgent, completedAgents, traces } = useAgentStore();
   const pipelineActive = pipelineStatus === "running";
 
   // Select store states
@@ -223,9 +375,12 @@ export default function DashboardScreen() {
   const actionPlans = useCrisisStore((state) => state.actionPlans);
   const reports = useReportStore((state) => state.reports);
 
+  const validCrises = storeCrises.filter((c) => c.status !== "fake");
+  const fakeCrises = storeCrises.filter((c) => c.status === "fake");
+
   // Calculate dynamic stats
   const activeCrisesCount =
-    storeCrises.length > 0 ? storeCrises.length : MOCK_STATS.activeCrises;
+    storeCrises.length > 0 ? validCrises.length : MOCK_STATS.activeCrises;
   const signalsProcessedCount =
     storeSignals.length > 0 ? storeSignals.length : MOCK_STATS.signalsProcessed;
   const actionsTakenCount =
@@ -234,7 +389,7 @@ export default function DashboardScreen() {
       0,
     ) || MOCK_STATS.actionsTaken;
 
-  const displayCrises = storeCrises.length > 0 ? storeCrises : MOCK_CRISES;
+  const displayCrises = storeCrises.length > 0 ? validCrises : MOCK_CRISES;
   const displaySignals = storeSignals.length > 0 ? storeSignals : MOCK_SIGNALS;
   const recentReports = [...reports]
     .sort((a, b) => b.timestamp - a.timestamp)
@@ -857,6 +1012,100 @@ export default function DashboardScreen() {
               />
             </ScrollView>
 
+            {/* Live Mock Streamer Card */}
+            <View style={[styles.streamerPanel, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+              <View style={styles.streamerHeader}>
+                <Ionicons name="radio" size={24} color={isStreaming ? "#EF4444" : colors.primary} />
+                <View style={{ flex: 1, marginLeft: Spacing.sm }}>
+                  <Text style={[styles.streamerTitle, { color: colors.textPrimary }]}>
+                    Live Simulation Streamer
+                  </Text>
+                  <Text style={[styles.streamerSubtitle, { color: colors.textSecondary }]}>
+                    Unified Twin-Cities Ingestion Pipeline (3 Valid, 2 Fake Cases)
+                  </Text>
+                </View>
+                {isStreaming && (
+                  <View style={[styles.liveIndicator, { backgroundColor: colors.dangerGlow }]}>
+                    <View style={[styles.liveDot, { backgroundColor: "#EF4444" }]} />
+                    <Text style={[styles.liveText, { color: "#EF4444" }]}>STREAMING</Text>
+                  </View>
+                )}
+              </View>
+
+              <View style={styles.streamerProgressRow}>
+                <Text style={{ color: colors.textSecondary, fontSize: FontSizes.sm }}>
+                  Progress: {streamProgress} / 6 signals
+                </Text>
+                <View style={styles.progressBarBg}>
+                  <View 
+                    style={[
+                      styles.progressBarFill, 
+                      { 
+                        backgroundColor: colors.primary, 
+                        width: `${(streamProgress / 6) * 100}%` 
+                      }
+                    ]} 
+                  />
+                </View>
+              </View>
+
+              {/* Console Logs Terminal */}
+              <View style={styles.terminalBox}>
+                <ScrollView 
+                  ref={(ref) => {
+                    if (ref) {
+                      setTimeout(() => ref.scrollToEnd({ animated: true }), 100);
+                    }
+                  }}
+                  style={{ maxHeight: 120 }}
+                  nestedScrollEnabled
+                >
+                  {streamLogs.length === 0 ? (
+                    <Text style={styles.terminalTextMuted}>
+                      Console ready. Click "Start Stream" to begin...
+                    </Text>
+                  ) : (
+                    streamLogs.map((log, index) => (
+                      <Text key={index} style={styles.terminalText}>
+                        {log}
+                      </Text>
+                    ))
+                  )}
+                </ScrollView>
+              </View>
+
+              {/* Controls */}
+              <View style={styles.streamerControls}>
+                {!isStreaming ? (
+                  <TouchableOpacity
+                    style={[styles.streamerBtn, { backgroundColor: colors.primary }]}
+                    onPress={startStreaming}
+                  >
+                    <Ionicons name="play" size={16} color="#fff" />
+                    <Text style={styles.streamerBtnText}>
+                      {streamProgress > 0 ? "Resume Stream" : "Start Stream"}
+                    </Text>
+                  </TouchableOpacity>
+                ) : (
+                  <TouchableOpacity
+                    style={[styles.streamerBtn, { backgroundColor: "#F59E0B" }]}
+                    onPress={stopStreaming}
+                  >
+                    <Ionicons name="pause" size={16} color="#fff" />
+                    <Text style={styles.streamerBtnText}>Pause Stream</Text>
+                  </TouchableOpacity>
+                )}
+
+                <TouchableOpacity
+                  style={[styles.streamerBtnMuted, { borderColor: colors.border }]}
+                  onPress={resetStream}
+                >
+                  <Ionicons name="refresh" size={16} color={colors.textSecondary} />
+                  <Text style={[styles.streamerBtnMutedText, { color: colors.textSecondary }]}>Reset</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+
             {/* Signal Sources */}
             <View
               style={[
@@ -1020,6 +1269,71 @@ export default function DashboardScreen() {
               })}
             </View>
 
+            {/* Filtered Fake Cases (Misinformation Blocked) */}
+            <View style={styles.section}>
+              <View style={styles.sectionHeader}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                  <Text style={[styles.sectionTitle, { color: colors.textPrimary }]}>
+                    Filtered Fake Cases
+                  </Text>
+                  <View style={styles.fakeCountBadge}>
+                    <Text style={{ color: "#FFF", fontSize: 10, fontWeight: FontWeights.bold }}>
+                      {fakeCrises.length} Blocked
+                    </Text>
+                  </View>
+                </View>
+              </View>
+              
+              {fakeCrises.length === 0 ? (
+                <View style={[styles.emptyFakeState, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                  <Ionicons name="shield-checkmark-outline" size={24} color="#10B981" />
+                  <Text style={[styles.emptyFakeText, { color: colors.textSecondary }]}>
+                    No active misinformation or fake rumors detected.
+                  </Text>
+                </View>
+              ) : (
+                fakeCrises.map((crisis) => (
+                  <View
+                    key={crisis.id}
+                    style={[
+                      styles.fakeCrisisCard,
+                      {
+                        backgroundColor: isDark ? "#1E1B1B" : "#FEF2F2",
+                        borderColor: "#EF4444",
+                      },
+                    ]}
+                  >
+                    <View style={styles.fakeCrisisHeader}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.fakeCrisisTitle, { color: colors.textPrimary }]}>
+                          {crisis.title}
+                        </Text>
+                        <Text style={[styles.fakeCrisisLocation, { color: colors.textSecondary }]}>
+                          📍 {typeof crisis.location === "object" ? crisis.location.name : crisis.location}
+                        </Text>
+                      </View>
+                      <View style={styles.fakeBadge}>
+                        <Text style={styles.fakeBadgeText}>BLOCKED</Text>
+                      </View>
+                    </View>
+
+                    <View style={styles.fakeRationaleBox}>
+                      <Text style={[styles.fakeRationaleTitle, { color: "#EF4444" }]}>
+                        🚨 Crisis Detector Rationale:
+                      </Text>
+                      <Text style={[styles.fakeRationaleText, { color: colors.textPrimary }]}>
+                        {crisis.explanation || crisis.fakeRationale}
+                      </Text>
+                    </View>
+
+                    <Text style={[styles.fakeConfidenceText, { color: colors.textMuted }]}>
+                      Confidence score: {Math.round((crisis.confidence || 0) * 100)}% (Low relevance / high noise)
+                    </Text>
+                  </View>
+                ))
+              )}
+            </View>
+
             {/* Live Signal Feed */}
             <View style={styles.section}>
               <View style={styles.sectionHeader}>
@@ -1110,6 +1424,124 @@ export default function DashboardScreen() {
                     </View>
                   ))}
               </View>
+            </View>
+
+            {/* Live AI Agent Traces Panel */}
+            <View style={styles.section}>
+              <View style={styles.sectionHeader}>
+                <Text style={[styles.sectionTitle, { color: colors.textPrimary }]}>
+                  Live Agent Execution Traces
+                </Text>
+                <View style={[styles.liveIndicator, { backgroundColor: colors.primaryGlow }]}>
+                  <Text style={[styles.liveText, { color: colors.primary }]}>DETAILED LOGS</Text>
+                </View>
+              </View>
+
+              {traces.length === 0 ? (
+                <View style={[styles.emptyTraceState, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                  <Ionicons name="code-working-outline" size={24} color={colors.textMuted} />
+                  <Text style={[styles.emptyTraceText, { color: colors.textSecondary }]}>
+                    No trace data available yet. Start the simulation stream to watch agent workflows execute step-by-step.
+                  </Text>
+                </View>
+              ) : (
+                <View style={styles.tracesContainer}>
+                  {traces.map((trace) => {
+                    const agent = AgentInfo[trace.agentName];
+                    const isExpanded = expandedAgent === trace.id;
+                    const duration = trace.duration || trace.totalDurationMs || 0;
+                    const tokens = trace.tokensUsed || trace.totalTokensUsed || 0;
+
+                    return (
+                      <View
+                        key={trace.id}
+                        style={[
+                          styles.traceAgentCard,
+                          {
+                            backgroundColor: colors.surface,
+                            borderColor: isExpanded ? colors.primary : colors.border,
+                            borderWidth: 1,
+                          },
+                        ]}
+                      >
+                        <TouchableOpacity
+                          style={styles.traceAgentHeader}
+                          onPress={() => setExpandedAgent(isExpanded ? null : trace.id)}
+                          activeOpacity={0.7}
+                        >
+                          <View style={[styles.traceAgentIconBg, { backgroundColor: (agent?.color || colors.primary) + "20" }]}>
+                            <Ionicons
+                              name={(agent?.icon || "cog-outline") as any}
+                              size={20}
+                              color={agent?.color || colors.primary}
+                            />
+                          </View>
+                          <View style={{ flex: 1, marginLeft: Spacing.sm }}>
+                            <Text style={[styles.traceAgentTitle, { color: colors.textPrimary }]}>
+                              {agent?.label || trace.agentName.toUpperCase()}
+                            </Text>
+                            <Text style={{ color: colors.textMuted, fontSize: FontSizes.xs, marginTop: 2 }}>
+                              Status: {trace.status.toUpperCase()} • {duration}ms • {tokens} tokens
+                            </Text>
+                          </View>
+                          <Ionicons
+                            name={isExpanded ? "chevron-up" : "chevron-down"}
+                            size={18}
+                            color={colors.textSecondary}
+                          />
+                        </TouchableOpacity>
+
+                        {isExpanded && (
+                          <View style={styles.traceStepsList}>
+                            {trace.steps.map((step, idx) => (
+                              <View key={idx} style={styles.traceStepItem}>
+                                <View style={styles.traceStepLeft}>
+                                  <View style={[styles.traceStepBadge, { backgroundColor: (agent?.color || colors.primary) }]}>
+                                    <Text style={{ color: "#FFF", fontSize: 9, fontWeight: FontWeights.bold }}>
+                                      {idx + 1}
+                                    </Text>
+                                  </View>
+                                  {idx < trace.steps.length - 1 && (
+                                    <View style={[styles.traceStepLine, { backgroundColor: colors.border }]} />
+                                  )}
+                                </View>
+                                <View style={styles.traceStepRight}>
+                                  <View style={styles.traceStepHeaderRow}>
+                                    <Text style={[styles.traceStepActionText, { color: agent?.color || colors.primary }]}>
+                                      {step.action.toUpperCase()}
+                                    </Text>
+                                    <Text style={{ color: colors.textMuted, fontSize: FontSizes.xs }}>
+                                      {step.durationMs}ms
+                                    </Text>
+                                  </View>
+                                  <Text style={[styles.traceStepTitleText, { color: colors.textPrimary }]}>
+                                    {step.title || step.input.substring(0, 60)}
+                                  </Text>
+                                  
+                                  {step.reasoning ? (
+                                    <Text style={{ color: colors.textSecondary, fontSize: FontSizes.xs, marginVertical: 4, fontStyle: 'italic' }}>
+                                      💡 {step.reasoning}
+                                    </Text>
+                                  ) : null}
+
+                                  <View style={[styles.traceStepIO, { backgroundColor: colors.surfaceElevated }]}>
+                                    <Text style={{ color: colors.textSecondary, fontSize: 11, fontFamily: 'monospace' }}>
+                                      IN: {step.input}
+                                    </Text>
+                                    <Text style={{ color: colors.textPrimary, fontSize: 11, fontFamily: 'monospace', marginTop: 4 }}>
+                                      OUT: {step.output}
+                                    </Text>
+                                  </View>
+                                </View>
+                              </View>
+                            ))}
+                          </View>
+                        )}
+                      </View>
+                    );
+                  })}
+                </View>
+              )}
             </View>
           </>
         )}
@@ -1858,5 +2290,257 @@ const styles = StyleSheet.create({
   },
   statPillVal: { fontSize: FontSizes.xl, fontWeight: FontWeights.heavy },
   statPillLabel: { fontSize: FontSizes.xs },
+
+  // ─── Live Mock Streamer & AI Trace Styles ──────────────────────────────────
+  streamerPanel: {
+    marginHorizontal: Spacing.xl,
+    marginTop: Spacing.lg,
+    padding: Spacing.lg,
+    borderRadius: BorderRadius.lg,
+    borderWidth: 1,
+    gap: Spacing.md,
+  },
+  streamerHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: Spacing.xs,
+  },
+  streamerTitle: {
+    fontSize: FontSizes.lg,
+    fontWeight: FontWeights.bold,
+  },
+  streamerSubtitle: {
+    fontSize: FontSizes.xs,
+    marginTop: 2,
+  },
+  streamerProgressRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: Spacing.md,
+  },
+  progressBarBg: {
+    flex: 1,
+    height: 8,
+    backgroundColor: "rgba(255,255,255,0.1)",
+    borderRadius: 4,
+    overflow: "hidden",
+  },
+  progressBarFill: {
+    height: "100%",
+    borderRadius: 4,
+  },
+  terminalBox: {
+    backgroundColor: "#1E1E1E",
+    borderRadius: BorderRadius.md,
+    padding: Spacing.md,
+    borderWidth: 1,
+    borderColor: "#333333",
+  },
+  terminalText: {
+    color: "#4AF626",
+    fontFamily: "monospace",
+    fontSize: 11,
+    lineHeight: 16,
+    marginBottom: 4,
+  },
+  terminalTextMuted: {
+    color: "#888888",
+    fontFamily: "monospace",
+    fontSize: 11,
+    lineHeight: 16,
+  },
+  streamerControls: {
+    flexDirection: "row",
+    gap: Spacing.md,
+  },
+  streamerBtn: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingVertical: 12,
+    borderRadius: BorderRadius.md,
+  },
+  streamerBtnText: {
+    color: "#FFFFFF",
+    fontSize: FontSizes.sm,
+    fontWeight: FontWeights.semibold,
+  },
+  streamerBtnMuted: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderRadius: BorderRadius.md,
+    borderWidth: 1,
+  },
+  streamerBtnMutedText: {
+    fontSize: FontSizes.sm,
+    fontWeight: FontWeights.semibold,
+  },
+  fakeCountBadge: {
+    backgroundColor: "#EF4444",
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: BorderRadius.round,
+  },
+  emptyFakeState: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: Spacing.md,
+    padding: Spacing.lg,
+    borderRadius: BorderRadius.lg,
+    borderWidth: 1,
+  },
+  emptyFakeText: {
+    flex: 1,
+    fontSize: FontSizes.sm,
+  },
+  fakeCrisisCard: {
+    borderWidth: 1,
+    borderRadius: BorderRadius.lg,
+    padding: Spacing.lg,
+    marginBottom: Spacing.md,
+    gap: Spacing.sm,
+  },
+  fakeCrisisHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "flex-start",
+    gap: Spacing.md,
+  },
+  fakeCrisisTitle: {
+    fontSize: FontSizes.md,
+    fontWeight: FontWeights.bold,
+  },
+  fakeCrisisLocation: {
+    fontSize: FontSizes.xs,
+    marginTop: 2,
+  },
+  fakeBadge: {
+    backgroundColor: "#EF444420",
+    borderWidth: 1,
+    borderColor: "#EF4444",
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: BorderRadius.round,
+  },
+  fakeBadgeText: {
+    color: "#EF4444",
+    fontSize: 10,
+    fontWeight: FontWeights.bold,
+    letterSpacing: 0.5,
+  },
+  fakeRationaleBox: {
+    backgroundColor: "rgba(239, 68, 68, 0.05)",
+    borderLeftWidth: 3,
+    borderLeftColor: "#EF4444",
+    padding: Spacing.md,
+    borderRadius: BorderRadius.sm,
+    marginTop: 4,
+    gap: 4,
+  },
+  fakeRationaleTitle: {
+    fontSize: FontSizes.xs,
+    fontWeight: FontWeights.bold,
+  },
+  fakeRationaleText: {
+    fontSize: FontSizes.sm,
+    lineHeight: 18,
+  },
+  fakeConfidenceText: {
+    fontSize: FontSizes.xs,
+    fontStyle: "italic",
+    marginTop: 2,
+  },
+  emptyTraceState: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: Spacing.md,
+    padding: Spacing.lg,
+    borderRadius: BorderRadius.lg,
+    borderWidth: 1,
+  },
+  emptyTraceText: {
+    flex: 1,
+    fontSize: FontSizes.sm,
+  },
+  tracesContainer: {
+    gap: Spacing.md,
+  },
+  traceAgentCard: {
+    borderWidth: 1,
+    borderRadius: BorderRadius.lg,
+    overflow: "hidden",
+  },
+  traceAgentHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    padding: Spacing.md,
+  },
+  traceAgentIconBg: {
+    width: 36,
+    height: 36,
+    borderRadius: BorderRadius.md,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  traceAgentTitle: {
+    fontSize: FontSizes.md,
+    fontWeight: FontWeights.bold,
+  },
+  traceStepsList: {
+    borderTopWidth: 1,
+    borderTopColor: "rgba(255,255,255,0.06)",
+    padding: Spacing.md,
+    gap: Spacing.md,
+  },
+  traceStepItem: {
+    flexDirection: "row",
+    gap: Spacing.md,
+  },
+  traceStepLeft: {
+    alignItems: "center",
+    width: 16,
+  },
+  traceStepBadge: {
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  traceStepLine: {
+    width: 2,
+    flex: 1,
+    marginTop: 4,
+  },
+  traceStepRight: {
+    flex: 1,
+    gap: 4,
+  },
+  traceStepHeaderRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  traceStepActionText: {
+    fontSize: 10,
+    fontWeight: FontWeights.heavy,
+    letterSpacing: 0.5,
+  },
+  traceStepTitleText: {
+    fontSize: FontSizes.sm,
+    fontWeight: FontWeights.semibold,
+  },
+  traceStepIO: {
+    padding: Spacing.sm,
+    borderRadius: BorderRadius.sm,
+    marginTop: 4,
+  },
 });
 

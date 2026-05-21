@@ -49,7 +49,7 @@ export class AgentOrchestrator {
    * Run the full crisis analysis pipeline
    * @param rawSignals - Array of raw signals to process
    */
-  async runFullPipeline(rawSignals: RawSignal[]): Promise<void> {
+  async runFullPipeline(rawSignals: RawSignal[], clearStores = true): Promise<void> {
     if (this.isRunning) {
       console.warn("[Orchestrator] Pipeline already running");
       return;
@@ -60,8 +60,10 @@ export class AgentOrchestrator {
     const signalStore = useSignalStore.getState();
 
     // Clear previous runs
-    useCrisisStore.getState().clearAll();
-    useSignalStore.getState().clearSignals();
+    if (clearStores) {
+      useCrisisStore.getState().clearAll();
+      useSignalStore.getState().clearSignals();
+    }
 
     // Start pipeline
     agentStore.startPipeline();
@@ -123,6 +125,10 @@ export class AgentOrchestrator {
         let totalActionsGenerated = 0;
 
         for (const crisis of detectedCrises) {
+          if (crisis.status === "fake") {
+            console.log(`[Orchestrator] Skipping action planning for FAKE crisis: ${crisis.title}`);
+            continue;
+          }
           const { plan, trace: agentTrace } =
             await agent.generateActionPlan(crisis);
 
@@ -149,10 +155,15 @@ export class AgentOrchestrator {
       await this.runAgent("simulation", pipelineId, async (trace) => {
         const agent = new SimulationAgent(pipelineId);
         let overallImprovementSum = 0;
+        let validCrisisCount = 0;
 
-        for (let i = 0; i < detectedCrises.length; i++) {
-          const crisis = detectedCrises[i];
-          const plan = actionPlansList[i];
+        for (const crisis of detectedCrises) {
+          if (crisis.status === "fake") {
+            console.log(`[Orchestrator] Skipping simulation for FAKE crisis: ${crisis.title}`);
+            continue;
+          }
+          // Find matching action plan by crisisId
+          const plan = actionPlansList.find((p) => p.crisisId === crisis.id);
           if (!plan) continue;
 
           const { result, trace: agentTrace } = await agent.simulate(
@@ -173,11 +184,12 @@ export class AgentOrchestrator {
           // Save to store
           useCrisisStore.getState().setSimulationResult(crisis.id, result);
           overallImprovementSum += result.outcomeMetrics.overallEffectiveness;
+          validCrisisCount++;
         }
 
         const avgImprovement =
-          detectedCrises.length > 0
-            ? Math.round(overallImprovementSum / detectedCrises.length)
+          validCrisisCount > 0
+            ? Math.round(overallImprovementSum / validCrisisCount)
             : 0;
         return { improvement: avgImprovement };
       });

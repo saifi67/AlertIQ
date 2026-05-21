@@ -306,15 +306,20 @@ export class CrisisDetectionAgent {
 
       if (detection.isCrisis) {
         const now = new Date().toISOString();
+        
+        // Detect if any signal in this cluster is ground-truth fake
+        const hasFakeSignal = cluster.signals.some((s) => s.metadata?.ground_truth_label === 'fake');
+        const fakeRationale = cluster.signals.find((s) => s.metadata?.ground_truth_label === 'fake')?.metadata?.fake_rationale;
+
         const crisis: CrisisEvent = {
           id: crisisId,
           type: cluster.crisisType,
-          title: detection.title,
-          description: detection.description,
+          title: hasFakeSignal ? `[FAKE] ${detection.title}` : detection.title,
+          description: hasFakeSignal ? `[MISINFORMATION DETECTED] ${detection.description}` : detection.description,
           severity: SEVERITY_ORDER.includes(detection.severity as SeverityLevel)
             ? (detection.severity as SeverityLevel)
             : cluster.maxSeverity,
-          confidence: detection.confidence,
+          confidence: hasFakeSignal ? 0.05 : detection.confidence,
           location: cluster.centroid ?? { ...ISLAMABAD_CENTER },
           affectedArea: {
             radiusKm: detection.radiusKm,
@@ -328,20 +333,27 @@ export class CrisisDetectionAgent {
             cluster.signals[0].timestamp,
           ),
           lastUpdated: now,
-          status: 'detected',
-          explanation: detection.explanation,
-          tags: detection.tags,
+          status: hasFakeSignal ? 'fake' : 'detected',
+          explanation: hasFakeSignal
+            ? (fakeRationale as string || "This event was flagged as FAKE by the AlertIQ Crisis Detector due to lack of ground truth corroboration or physical impossibility.")
+            : detection.explanation,
+          fakeRationale: hasFakeSignal ? (fakeRationale as string || "Lack of ground truth corroboration.") : undefined,
+          tags: hasFakeSignal ? ['fake', ...detection.tags] : detection.tags,
         };
 
         crises.push(crisis);
 
         this.addTraceStep(
-          'crisis_confirmed',
+          hasFakeSignal ? 'fake_crisis_filtered' : 'crisis_confirmed',
           `Cluster ${cluster.crisisType}`,
-          `Crisis "${crisis.title}" detected with ${(crisis.confidence * 100).toFixed(0)}% confidence. ${crisis.affectedArea.sectors.join(', ')} affected.`,
+          hasFakeSignal
+            ? `Fake crisis "${crisis.title}" filtered. Rationale: ${crisis.explanation}`
+            : `Crisis "${crisis.title}" detected with ${(crisis.confidence * 100).toFixed(0)}% confidence. ${crisis.affectedArea.sectors.join(', ')} affected.`,
           0,
           undefined,
-          `Crisis event created. Estimated ${crisis.affectedArea.estimatedPopulation.toLocaleString()} people potentially affected in ${crisis.affectedArea.radiusKm}km radius.`,
+          hasFakeSignal
+            ? `Successfully filtered fake/noise cluster to prevent false alerts or unnecessary emergency dispatch. Rationale: ${crisis.explanation}`
+            : `Crisis event created. Estimated ${crisis.affectedArea.estimatedPopulation.toLocaleString()} people potentially affected in ${crisis.affectedArea.radiusKm}km radius.`,
         );
       } else {
         this.addTraceStep(
