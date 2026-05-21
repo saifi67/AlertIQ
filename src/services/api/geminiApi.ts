@@ -104,7 +104,10 @@ const crisisToolDefinitions = [
 /**
  * Classify a raw signal — extract crisis type, severity, location, language, sentiment
  */
-export async function classifySignal(rawContent: string): Promise<{
+export async function classifySignal(
+  rawContent: string,
+  base64Image?: string,
+): Promise<{
   crisisType: string;
   severity: string;
   confidence: number;
@@ -117,50 +120,92 @@ export async function classifySignal(rawContent: string): Promise<{
   isRelevant: boolean;
 }> {
   console.log(`[GeminiAPI] 🧠 Calling classifySignal for content...`);
-  const response = await getGeminiClient().models.generateContent({
-    model: GEMINI_MODEL,
-    contents: `You are a crisis signal classifier for Islamabad/Rawalpindi, Pakistan.
+  const contentsArray: any[] = [
+    `You are a crisis signal classifier for Pakistan.
 Analyze this signal and classify it:
 
 "${rawContent}"
 
 **SIMULATED TOOL EXECUTION REQUIRED**:
-1. Use the simulated "Geocoding API" to extract the exact latitude and longitude based on text (e.g., G-10, F-8).
+1. Use the simulated "Geocoding API" to extract the exact latitude and longitude based on text (e.g., G-10, F-8, Saddar, DHA).
 2. Use the simulated "Places API" if a landmark is mentioned to anchor the location.
 
-Classify the crisis type, severity (info/low/medium/high/critical/extreme), confidence (0-1), extract location (sector name like G-10, F-8, Blue Area, Saddar, or null), sentiment (negative/neutral/positive/urgent), detect language (en/ur/roman_urdu/mixed), extract keywords, normalize the content to English if needed, and determine if it's relevant to crisis monitoring.`,
-    config: {
-      responseMimeType: "application/json",
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          crisisType: { type: Type.STRING },
-          severity: { type: Type.STRING },
-          confidence: { type: Type.NUMBER },
-          location: { type: Type.STRING, nullable: true },
-          sector: { type: Type.STRING, nullable: true },
-          sentiment: { type: Type.STRING },
-          language: { type: Type.STRING },
-          keywords: { type: Type.ARRAY, items: { type: Type.STRING } },
-          normalizedContent: { type: Type.STRING },
-          isRelevant: { type: Type.BOOLEAN },
-        },
-        required: [
-          "crisisType",
-          "severity",
-          "confidence",
-          "sentiment",
-          "language",
-          "keywords",
-          "normalizedContent",
-          "isRelevant",
-        ],
-      },
-    },
-  });
+If an image is attached, analyze the image to confirm the crisis type (e.g., detect fire, flood, accident) and adjust your severity and confidence accordingly.
 
-  const text = response.text ?? "{}";
-  return JSON.parse(text);
+Classify the crisis type, severity (info/low/medium/high/critical/extreme), confidence (0-1), extract location (sector name or area name, or null), sentiment (negative/neutral/positive/urgent), detect language (en/ur/roman_urdu/mixed), extract keywords, normalize the content to English if needed, and determine if it's relevant to crisis monitoring.`,
+    `3. If a campus, university, landmark, interchange, road, or market is mentioned, return that exact place name instead of only the city.`,
+  ];
+
+  if (base64Image) {
+    contentsArray.push({
+      inlineData: {
+        data: base64Image,
+        mimeType: "image/jpeg", // or png, works generally for jpeg/png
+      },
+    });
+  }
+
+  try {
+    const response = await getGeminiClient().models.generateContent({
+      model: GEMINI_MODEL,
+      contents: contentsArray,
+      config: {
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            crisisType: { type: Type.STRING },
+            severity: { type: Type.STRING },
+            confidence: { type: Type.NUMBER },
+            location: { type: Type.STRING, nullable: true },
+            sector: { type: Type.STRING, nullable: true },
+            sentiment: { type: Type.STRING },
+            language: { type: Type.STRING },
+            keywords: { type: Type.ARRAY, items: { type: Type.STRING } },
+            normalizedContent: { type: Type.STRING },
+            isRelevant: { type: Type.BOOLEAN },
+          },
+          required: [
+            "crisisType",
+            "severity",
+            "confidence",
+            "sentiment",
+            "language",
+            "keywords",
+            "normalizedContent",
+            "isRelevant",
+          ],
+        },
+      },
+    });
+
+    const text = response.text ?? "{}";
+    return JSON.parse(text);
+  } catch (err: any) {
+    console.warn(
+      "[GeminiAPI] classifySignal failed, attempting GROQ fallback:",
+      err?.message || err,
+    );
+    try {
+      const groq = await import("./groqApi");
+      return await groq.classifySignal(rawContent, base64Image);
+    } catch (gErr: any) {
+      console.error("[GeminiAPI] GROQ fallback failed:", gErr?.message || gErr);
+      // Final safe fallback — return a conservative, low-confidence result
+      return {
+        crisisType: "unknown",
+        severity: "info",
+        confidence: 0.1,
+        location: null,
+        sector: null,
+        sentiment: "neutral",
+        language: "en",
+        keywords: [],
+        normalizedContent: rawContent,
+        isRelevant: false,
+      };
+    }
+  }
 }
 
 /**
@@ -508,19 +553,21 @@ export async function generateSyntheticSignals(
   scenario: string,
   weatherData: any,
   trafficData: any,
-  count: number = 8
+  count: number = 8,
 ): Promise<{
   signals: Array<{
-    source: 'social_media' | 'emergency';
+    source: "social_media" | "emergency";
     content: string;
     timestamp: string;
     location: { latitude: number; longitude: number; name: string };
-    ground_truth_label: 'valid' | 'fake';
+    ground_truth_label: "valid" | "fake";
     fake_rationale: string;
   }>;
 }> {
-  console.log(`[GeminiAPI] 🧠 Calling generateSyntheticSignals for ${scenario}...`);
-  
+  console.log(
+    `[GeminiAPI] 🧠 Calling generateSyntheticSignals for ${scenario}...`,
+  );
+
   const prompt = `You are a Synthetic Crisis Data Engine simulating a real-time data firehose for the twin cities of Rawalpindi and Islamabad, Pakistan. 
 
 You will receive real-time JSON data containing current WEATHER and TRAFFIC conditions. Your task is to generate realistic citizen reports (social media posts and 1122 emergency dispatch logs) based on this data.
@@ -549,7 +596,7 @@ TRAFFIC DATA: ${JSON.stringify(trafficData)}`;
       model: GEMINI_MODEL,
       contents: prompt,
       config: {
-        responseMimeType: 'application/json',
+        responseMimeType: "application/json",
         responseSchema: {
           type: Type.OBJECT,
           properties: {
@@ -568,16 +615,22 @@ TRAFFIC DATA: ${JSON.stringify(trafficData)}`;
                       longitude: { type: Type.NUMBER },
                       name: { type: Type.STRING },
                     },
-                    required: ['latitude', 'longitude', 'name'],
+                    required: ["latitude", "longitude", "name"],
                   },
                   ground_truth_label: { type: Type.STRING },
                   fake_rationale: { type: Type.STRING },
                 },
-                required: ['source', 'content', 'timestamp', 'location', 'ground_truth_label'],
+                required: [
+                  "source",
+                  "content",
+                  "timestamp",
+                  "location",
+                  "ground_truth_label",
+                ],
               },
             },
           },
-          required: ['signals'],
+          required: ["signals"],
         },
       },
     });
@@ -585,7 +638,7 @@ TRAFFIC DATA: ${JSON.stringify(trafficData)}`;
     const text = response.text ?? '{"signals": []}';
     return JSON.parse(text);
   } catch (error) {
-    console.error('[GeminiAPI] Synthetic Data Generation Error:', error);
+    console.error("[GeminiAPI] Synthetic Data Generation Error:", error);
     return { signals: [] };
   }
 }

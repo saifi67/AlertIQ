@@ -149,3 +149,8 @@ export const API_TIMEOUTS = {
   traffic: 10000,
   social: 10000,
 };
+
+// ─── GROQ (fallback AI) ─────────────────────────────────────────
+export const GROQ_API_KEY = readEnv("EXPO_PUBLIC_GROQ_API_KEY");
+export const GROQ_API_URL =
+  readEnv("EXPO_PUBLIC_GROQ_API_URL") || "https://api.groq.com/openai/v1";

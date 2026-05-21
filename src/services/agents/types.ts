@@ -355,6 +355,7 @@ export interface PipelineRun {
 // ─── Firebase User ────────────────────────────────────────────────
 export interface AlertIQUser {
   uid: string;
+  id?: string; // Alias for uid, used in some contexts
   email: string;
   displayName: string;
   role: 'admin' | 'operator' | 'citizen';

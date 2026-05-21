@@ -3,34 +3,42 @@
  */
 
 import {
-    BorderRadius,
-    FontSizes,
-    FontWeights,
-    MapDefaults,
-    Spacing,
+  BorderRadius,
+  FontSizes,
+  FontWeights,
+  MapDefaults,
+  Spacing,
 } from "@/constants/theme";
 import { useTheme } from "@/hooks/useTheme";
+import { useAuthStore } from "@/store/authStore";
 import { useCrisisStore } from "@/store/crisisStore";
 import { useReportStore } from "@/store/reportStore";
 import { Ionicons } from "@expo/vector-icons";
+import { useBottomTabBarHeight } from "@react-navigation/bottom-tabs";
+import * as Location from "expo-location";
 import { useRouter } from "expo-router";
 import React, { useEffect, useRef, useState } from "react";
 import {
-    Dimensions,
-    Platform,
-    ScrollView,
-    StyleSheet,
-    Text,
-    TouchableOpacity,
-    View,
+  Dimensions,
+  Image,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
 } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import {
+  SafeAreaView,
+  useSafeAreaInsets,
+} from "react-native-safe-area-context";
 
 // Import MapView conditionally to avoid errors if not available
 let MapView: any;
 let Marker: any;
 let Polyline: any;
 let Callout: any;
+let Circle: any;
 try {
   if (Platform.OS !== "web") {
     const maps = require("react-native-maps");
@@ -38,29 +46,13 @@ try {
     Marker = maps.Marker;
     Polyline = maps.Polyline;
     Callout = maps.Callout;
+    Circle = maps.Circle;
   }
 } catch (e) {
   // Will render fallback if maps not available
 }
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get("window");
-
-// ─── Coordinate Normalizer for Vector Map ───────────────────────────
-const MIN_LAT = 33.58;
-const MAX_LAT = 33.74;
-const MIN_LON = 72.99;
-const MAX_LON = 73.13;
-
-function getXY(latitude: number, longitude: number) {
-  // Translate GPS coordinates to percentages on our custom radar vector canvas
-  const y = 100 - ((latitude - MIN_LAT) / (MAX_LAT - MIN_LAT)) * 100;
-  const x = ((longitude - MIN_LON) / (MAX_LON - MIN_LON)) * 100;
-
-  return {
-    x: `${Math.min(92, Math.max(8, x))}%`,
-    y: `${Math.min(92, Math.max(8, y))}%`,
-  };
-}
 
 // ─── Default Mock Crises (if store is empty) ───────────────────────────
 const DEFAULT_CRISES = [
@@ -105,17 +97,6 @@ const DEFAULT_CRISES = [
   },
 ];
 
-// Major sectors for spatial orientation on vector map
-const VECTOR_SECTOR_NODES = [
-  { name: "Faisal Mosque", lat: 33.7296, lon: 73.0372 },
-  { name: "F-8 Markaz", lat: 33.7055, lon: 73.0285 },
-  { name: "G-10 Markaz", lat: 33.6695, lon: 73.0162 },
-  { name: "Blue Area", lat: 33.7294, lon: 73.0931 },
-  { name: "I-8 Sector", lat: 33.6634, lon: 73.0785 },
-  { name: "Faizabad", lat: 33.665, lon: 73.081 },
-  { name: "Saddar", lat: 33.5961, lon: 73.0478 },
-];
-
 const severityColors: Record<string, string> = {
   critical: "#EF4444",
   high: "#F97316",
@@ -127,14 +108,64 @@ const severityColors: Record<string, string> = {
 export default function CrisisMapScreen() {
   const { colors, isDark } = useTheme();
   const router = useRouter();
+  const tabBarHeight = useBottomTabBarHeight();
+  const insets = useSafeAreaInsets();
   const [selectedCrisisId, setSelectedCrisisId] = useState<string | null>(null);
+  const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
   const [showRoutes, setShowRoutes] = useState(true);
   const [mapFilter, setMapFilter] = useState<"all" | "critical" | "active">(
     "all",
   );
   const [pulse, setPulse] = useState(true);
-  const [useVectorMap, setUseVectorMap] = useState(false);
+  const [userLocation, setUserLocation] = useState<{
+    latitude: number;
+    longitude: number;
+  } | null>(null);
   const mapRef = useRef<any>(null);
+  const { profile, defaultLocation } = useAuthStore();
+
+  useEffect(() => {
+    (async () => {
+      // Operator gets Nationwide (Islamabad default for demo zoom out), Citizens get local
+      if (profile?.role === "operator") return;
+
+      if (defaultLocation) {
+        setUserLocation({
+          latitude: defaultLocation.latitude,
+          longitude: defaultLocation.longitude,
+        });
+        mapRef.current?.animateToRegion(
+          {
+            latitude: defaultLocation.latitude,
+            longitude: defaultLocation.longitude,
+            latitudeDelta: 0.1,
+            longitudeDelta: 0.1,
+          },
+          1000,
+        );
+        return;
+      }
+
+      let { status } = await Location.requestForegroundPermissionsAsync();
+      if (status !== "granted") return;
+
+      let location = await Location.getCurrentPositionAsync({});
+      setUserLocation({
+        latitude: location.coords.latitude,
+        longitude: location.coords.longitude,
+      });
+
+      mapRef.current?.animateToRegion(
+        {
+          latitude: location.coords.latitude,
+          longitude: location.coords.longitude,
+          latitudeDelta: 0.1,
+          longitudeDelta: 0.1,
+        },
+        1000,
+      );
+    })();
+  }, [profile?.role, defaultLocation]);
 
   // Pulsating animation trigger
   useEffect(() => {
@@ -155,183 +186,29 @@ export default function CrisisMapScreen() {
     return true;
   });
 
+  const isOperator = profile?.role === "operator";
   const reports = useReportStore((state) => state.reports);
+  const authenticateReport = useReportStore((s) => s.authenticateReport);
   const unverifiedReports = reports.filter(
     (r) =>
-      (r.status === "unverified" || r.status === "partial") && r.coordinates,
+      (r.status === "unverified" || r.status === "verifying" || r.status === "partial") && r.coordinates,
   );
 
   const selectedCrisis =
     activeCrises.find((c) => c.id === selectedCrisisId) || null;
 
+  const selectedReport =
+    reports.find((r) => r.id === selectedReportId) || null;
+
   // Handle marker tap
   const handleSelectCrisis = (id: string) => {
     setSelectedCrisisId(id);
+    setSelectedReportId(null);
   };
 
-  // ─── Render Vector Fallback Map (for Web or when native map fails) ─────
-  const renderVectorMap = () => {
-    return (
-      <View style={[styles.vectorCanvas, { backgroundColor: "#0A0E1C" }]}>
-        {/* Subtle grid lines */}
-        <View style={styles.gridOverlay}>
-          {Array.from({ length: 8 }).map((_, i) => (
-            <View
-              key={`h-${i}`}
-              style={[
-                styles.gridLineH,
-                { top: `${(i + 1) * 12.5}%`, backgroundColor: colors.border },
-              ]}
-            />
-          ))}
-          {Array.from({ length: 8 }).map((_, i) => (
-            <View
-              key={`v-${i}`}
-              style={[
-                styles.gridLineV,
-                { left: `${(i + 1) * 12.5}%`, backgroundColor: colors.border },
-              ]}
-            />
-          ))}
-        </View>
-
-        {/* Major connecting roads / routes visualizer */}
-        <View style={styles.roadNetworkLayer}>
-          {/* Margalla Road / Jinnah Avenue representation */}
-          <View
-            style={[
-              styles.roadLine,
-              {
-                top: "25%",
-                left: "10%",
-                width: "80%",
-                transform: [{ rotate: "-5deg" }],
-              },
-            ]}
-          />
-          {/* IJP Road / Srinagar Highway representation */}
-          <View
-            style={[
-              styles.roadLine,
-              {
-                top: "55%",
-                left: "10%",
-                width: "85%",
-                transform: [{ rotate: "10deg" }],
-              },
-            ]}
-          />
-          {/* Murree Road / Faizabad Interchange representation */}
-          <View
-            style={[
-              styles.roadLine,
-              {
-                top: "30%",
-                left: "70%",
-                height: "55%",
-                width: 2,
-                transform: [{ rotate: "15deg" }],
-              },
-            ]}
-          />
-        </View>
-
-        {/* Named landmark labels for orientation */}
-        {VECTOR_SECTOR_NODES.map((node) => {
-          const { x, y } = getXY(node.lat, node.lon);
-          return (
-            <View
-              key={node.name}
-              style={[
-                styles.sectorLabelNode,
-                { left: x as any, top: y as any },
-              ]}
-            >
-              <View
-                style={[
-                  styles.sectorDot,
-                  { backgroundColor: colors.textMuted },
-                ]}
-              />
-              <Text
-                style={[styles.sectorNodeText, { color: colors.textSecondary }]}
-              >
-                {node.name}
-              </Text>
-            </View>
-          );
-        })}
-
-        {/* Active Crises Markers */}
-        {filteredCrises.map((crisis) => {
-          const { x, y } = getXY(
-            crisis.location.latitude,
-            crisis.location.longitude,
-          );
-          const color = severityColors[crisis.severity] || colors.danger;
-          const isSelected = selectedCrisisId === crisis.id;
-
-          return (
-            <TouchableOpacity
-              key={crisis.id}
-              style={[
-                styles.crisisMarkerContainer,
-                { left: x as any, top: y as any },
-              ]}
-              onPress={() => handleSelectCrisis(crisis.id)}
-              activeOpacity={0.8}
-            >
-              <View
-                style={[
-                  styles.markerHalo,
-                  {
-                    backgroundColor: `${color}26`,
-                    opacity: pulse ? 0.85 : 0.45,
-                    transform: [{ scale: pulse ? 1.15 : 0.95 }],
-                  },
-                ]}
-              />
-              {/* Outer pulsing ring */}
-              <View
-                style={[
-                  styles.pulseRing,
-                  {
-                    borderColor: color,
-                    transform: [{ scale: pulse ? 1.85 : 1.15 }],
-                    opacity: pulse ? 0.22 : 0.55,
-                  },
-                ]}
-              />
-              {/* Core marker */}
-              <View
-                style={[
-                  styles.markerCore,
-                  {
-                    backgroundColor: color,
-                    borderColor: isSelected
-                      ? "#FFFFFF"
-                      : "rgba(255,255,255,0.4)",
-                    borderWidth: isSelected ? 3 : 2,
-                  },
-                ]}
-              >
-                <Ionicons
-                  name={
-                    crisis.type === "flood"
-                      ? "water"
-                      : crisis.type === "heatwave"
-                        ? "sunny"
-                        : "alert"
-                  }
-                  size={16}
-                  color="#FFF"
-                />
-              </View>
-            </TouchableOpacity>
-          );
-        })}
-      </View>
-    );
+  const handleSelectReport = (id: string) => {
+    setSelectedReportId(id);
+    setSelectedCrisisId(null);
   };
 
   const renderNativeMap = () => {
@@ -339,7 +216,24 @@ export default function CrisisMapScreen() {
       <MapView
         ref={mapRef}
         style={styles.map}
-        initialRegion={MapDefaults.initialRegion}
+        initialRegion={
+          profile?.role === "operator"
+            ? {
+                latitude: 30.3753, // Center of Pakistan
+                longitude: 69.3451,
+                latitudeDelta: 12.0,
+                longitudeDelta: 12.0,
+              }
+            : {
+                latitude:
+                  userLocation?.latitude || MapDefaults.initialRegion.latitude,
+                longitude:
+                  userLocation?.longitude ||
+                  MapDefaults.initialRegion.longitude,
+                latitudeDelta: 0.1,
+                longitudeDelta: 0.1,
+              }
+        }
         showsUserLocation
         showsCompass
         showsScale
@@ -349,99 +243,167 @@ export default function CrisisMapScreen() {
           const isSelected = selectedCrisisId === crisis.id;
 
           return (
+            <React.Fragment key={crisis.id}>
+              {Circle && crisis.affectedArea?.radiusKm && (
+                <Circle
+                  center={{
+                    latitude: crisis.location.latitude,
+                    longitude: crisis.location.longitude,
+                  }}
+                  radius={crisis.affectedArea.radiusKm * 1000}
+                  fillColor={`${color}20`}
+                  strokeColor={`${color}80`}
+                  strokeWidth={1}
+                />
+              )}
+              <Marker
+                coordinate={{
+                  latitude: crisis.location.latitude,
+                  longitude: crisis.location.longitude,
+                }}
+                onPress={() => handleSelectCrisis(crisis.id)}
+              >
+                <View
+                  style={[
+                    styles.markerHalo,
+                    {
+                      backgroundColor: `${color}26`,
+                      opacity: pulse ? 0.85 : 0.45,
+                      transform: [{ scale: pulse ? 1.15 : 0.95 }],
+                    },
+                  ]}
+                />
+                <View
+                  style={[
+                    styles.pulseRing,
+                    {
+                      borderColor: color,
+                      transform: [{ scale: pulse ? 1.85 : 1.15 }],
+                      opacity: pulse ? 0.22 : 0.55,
+                    },
+                  ]}
+                />
+                <View
+                  style={[
+                    styles.markerCore,
+                    {
+                      backgroundColor: color,
+                      borderColor: isSelected
+                        ? "#FFFFFF"
+                        : "rgba(255,255,255,0.4)",
+                      borderWidth: isSelected ? 3 : 2,
+                    },
+                  ]}
+                >
+                  <Ionicons
+                    name={
+                      crisis.type === "flood"
+                        ? "water"
+                        : crisis.type === "heatwave"
+                          ? "sunny"
+                          : "alert"
+                    }
+                    size={16}
+                    color="#FFF"
+                  />
+                </View>
+              </Marker>
+            </React.Fragment>
+          );
+        })}
+
+        {/* Report Pins — color and icon by status and severity */}
+        {reports.filter((r) => r.coordinates).map((report) => {
+          const isSelected = selectedReportId === report.id;
+          const isAuthenticated = report.operatorAuthenticated;
+          const isCorroborated = report.status === "corroborated" || isAuthenticated;
+          const isPartial = report.status === "partial";
+          const isVerifying = report.status === "verifying";
+
+          // Severity-based icon (shown when corroborated/authenticated)
+          const severityIconMap: Record<string, string> = {
+            critical: "flame",
+            high: "warning",
+            medium: "alert-circle",
+            low: "information-circle",
+          };
+
+          // Pin color logic
+          const pinColor = isCorroborated
+            ? (severityColors[report.severity] || "#10B981")
+            : isPartial
+              ? "#F59E0B"
+              : isVerifying
+                ? "#3B82F6"
+                : "#6B7280";
+
+          // Icon logic — severity-based after authentication, generic otherwise
+          const pinIcon = isCorroborated
+            ? (severityIconMap[report.severity] || "shield-checkmark")
+            : isPartial
+              ? "alert-circle"
+              : isVerifying
+                ? "time"
+                : "help";
+
+          const pinSize = isCorroborated ? 32 : 24;
+
+          return (
             <Marker
-              key={crisis.id}
+              key={report.id}
               coordinate={{
-                latitude: crisis.location.latitude,
-                longitude: crisis.location.longitude,
+                latitude: report.coordinates!.latitude,
+                longitude: report.coordinates!.longitude,
               }}
-              onPress={() => handleSelectCrisis(crisis.id)}
+              onPress={() => handleSelectReport(report.id)}
             >
-              <View
-                style={[
-                  styles.markerHalo,
-                  {
-                    backgroundColor: `${color}26`,
-                    opacity: pulse ? 0.85 : 0.45,
-                    transform: [{ scale: pulse ? 1.15 : 0.95 }],
-                  },
-                ]}
-              />
-              <View
-                style={[
-                  styles.pulseRing,
-                  {
-                    borderColor: color,
-                    transform: [{ scale: pulse ? 1.85 : 1.15 }],
-                    opacity: pulse ? 0.22 : 0.55,
-                  },
-                ]}
-              />
               <View
                 style={[
                   styles.markerCore,
                   {
-                    backgroundColor: color,
-                    borderColor: isSelected
-                      ? "#FFFFFF"
-                      : "rgba(255,255,255,0.4)",
-                    borderWidth: isSelected ? 3 : 2,
+                    backgroundColor: pinColor,
+                    borderColor: isSelected ? "#FFF" : report.isMocked ? "#A78BFA" : "rgba(255,255,255,0.4)",
+                    borderWidth: isSelected ? 3 : report.isMocked ? 2 : 1.5,
+                    borderStyle: report.isMocked ? "dashed" : "solid",
+                    opacity: isCorroborated ? 1 : isPartial ? 0.9 : 0.7,
+                    width: pinSize,
+                    height: pinSize,
+                    borderRadius: pinSize / 2,
                   },
                 ]}
               >
-                <Ionicons
-                  name={
-                    crisis.type === "flood"
-                      ? "water"
-                      : crisis.type === "heatwave"
-                        ? "sunny"
-                        : "alert"
-                  }
-                  size={16}
-                  color="#FFF"
-                />
+                <Ionicons name={pinIcon as any} size={isCorroborated ? 16 : 12} color="#FFF" />
               </View>
             </Marker>
           );
         })}
-
-        {/* Ghost Pins for Unverified Reports */}
-        {unverifiedReports.map((report) => (
-          <Marker
-            key={report.id}
-            coordinate={{
-              latitude: report.coordinates!.latitude,
-              longitude: report.coordinates!.longitude,
-            }}
-          >
-            <View
-              style={[
-                styles.markerCore,
-                {
-                  backgroundColor: "#6B7280", // Ghost gray
-                  borderColor: "rgba(255,255,255,0.4)",
-                  borderWidth: 1,
-                  opacity: 0.6, // Dimmed
-                },
-              ]}
-            >
-              <Ionicons name="help" size={12} color="#FFF" />
-            </View>
-          </Marker>
-        ))}
       </MapView>
+
+
     );
   };
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
       {/* Conditionally render Native Map or premium Fallback Vector Map */}
-      {!MapView || Platform.OS === "web" || useVectorMap
-        ? renderVectorMap()
-        : renderNativeMap()}
+      {MapView ? (
+        renderNativeMap()
+      ) : (
+        <View
+          style={{ flex: 1, alignItems: "center", justifyContent: "center" }}
+        >
+          <Text style={{ color: colors.textSecondary }}>
+            Maps are not supported on this device.
+          </Text>
+        </View>
+      )}
 
       {/* Top Bar Overlay */}
-      <SafeAreaView style={styles.topOverlay} edges={["top", "left", "right"]}>
+      <SafeAreaView
+        style={styles.topOverlay}
+        edges={["top", "left", "right"]}
+        pointerEvents="box-none"
+      >
         <View
           style={[
             styles.topBar,
@@ -455,22 +417,6 @@ export default function CrisisMapScreen() {
             CIRO Crisis Map
           </Text>
           <View style={styles.topActions}>
-            <TouchableOpacity
-              style={[
-                styles.filterChip,
-                {
-                  backgroundColor: "rgba(255,255,255,0.1)",
-                  marginRight: Spacing.sm,
-                },
-              ]}
-              onPress={() => setUseVectorMap(!useVectorMap)}
-            >
-              <Text
-                style={[styles.filterText, { color: colors.textSecondary }]}
-              >
-                {useVectorMap ? "Radar" : "Map"}
-              </Text>
-            </TouchableOpacity>
             <TouchableOpacity
               style={[
                 styles.filterChip,
@@ -510,108 +456,271 @@ export default function CrisisMapScreen() {
             </TouchableOpacity>
           </View>
         </View>
-      </SafeAreaView>
 
-      {/* Selected Crisis Floating Details Card */}
-      {selectedCrisis && (
+        {/* Active Count Badge */}
         <View
           style={[
-            styles.detailsCard,
+            styles.crisisCount,
+            { backgroundColor: colors.dangerGlow, borderColor: "#EF4444" },
+          ]}
+        >
+          <Ionicons name={"location" as any} size={16} color="#EF4444" />
+          <Text style={[styles.crisisCountText, { color: "#EF4444" }]}>
+            {filteredCrises.length} Hotspots
+          </Text>
+        </View>
+      </SafeAreaView>
+
+      {/* Dynamic Bottom Container for Legend and Card */}
+      <View
+        style={[styles.bottomOverlay, { bottom: tabBarHeight }]}
+        pointerEvents="box-none"
+      >
+        {/* Selected Crisis Floating Details Card (Rendered first so it appears above legend in column) */}
+        {selectedCrisis && (
+          <View
+            style={[
+              styles.detailsCard,
+              {
+                backgroundColor: colors.surfaceGlass,
+                borderColor: colors.border,
+              },
+            ]}
+          >
+            <View style={styles.cardHeader}>
+              <View style={styles.cardTitleContainer}>
+                <View
+                  style={[
+                    styles.severityIndicator,
+                    {
+                      backgroundColor: severityColors[selectedCrisis.severity],
+                    },
+                  ]}
+                />
+                <Text style={[styles.cardTitle, { color: colors.textPrimary }]}>
+                  {selectedCrisis.title}
+                </Text>
+              </View>
+              <TouchableOpacity onPress={() => setSelectedCrisisId(null)}>
+                <Ionicons
+                  name="close-circle"
+                  size={24}
+                  color={colors.textMuted}
+                />
+              </TouchableOpacity>
+            </View>
+
+            <Text
+              style={[styles.cardLocation, { color: colors.textSecondary }]}
+            >
+              📍 {selectedCrisis.location.name} •{" "}
+              {selectedCrisis.affectedArea.sectors.join(", ")}
+            </Text>
+
+            <Text style={[styles.cardDesc, { color: colors.textSecondary }]}>
+              {selectedCrisis.description}
+            </Text>
+
+            <View style={styles.cardActionRow}>
+              <Text style={[styles.cardStats, { color: colors.textMuted }]}>
+                Impact:{" "}
+                {selectedCrisis.affectedArea.estimatedPopulation.toLocaleString()}{" "}
+                citizens
+              </Text>
+              <TouchableOpacity
+                style={[styles.actionBtn, { backgroundColor: colors.primary }]}
+                onPress={() =>
+                router.push(`/crisis/${selectedCrisis.id}` as any)
+                }
+              >
+                <Text style={styles.actionBtnText}>Analyze Details</Text>
+                <Ionicons name="chevron-forward" size={14} color="#FFF" />
+              </TouchableOpacity>
+            </View>
+          </View>
+        )}
+
+        {selectedReport && (
+          <View
+            style={[
+              styles.detailsCard,
+              {
+                backgroundColor: colors.surfaceGlass,
+                borderColor: selectedReport.operatorAuthenticated ? "#10B98160" : colors.border,
+              },
+            ]}
+          >
+            <View style={styles.cardHeader}>
+              <View style={styles.cardTitleContainer}>
+                <View
+                  style={[
+                    styles.severityIndicator,
+                    { backgroundColor: severityColors[selectedReport.severity] || "#6B7280" },
+                  ]}
+                />
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.cardTitle, { color: colors.textPrimary }]} numberOfLines={1}>
+                    {selectedReport.category.charAt(0).toUpperCase() + selectedReport.category.slice(1)}
+                  </Text>
+                  {selectedReport.authorName && (
+                    <Text style={[styles.cardLocation, { color: colors.textMuted, marginTop: 0, fontSize: FontSizes.xs }]}>
+                      by {selectedReport.authorName}
+                    </Text>
+                  )}
+                </View>
+              </View>
+              <TouchableOpacity onPress={() => setSelectedReportId(null)}>
+                <Ionicons name="close-circle" size={24} color={colors.textMuted} />
+              </TouchableOpacity>
+            </View>
+
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 4 }}>
+              <View style={[{
+                paddingHorizontal: 8, paddingVertical: 3,
+                borderRadius: BorderRadius.round,
+                backgroundColor: selectedReport.operatorAuthenticated ? "#10B98120" :
+                  selectedReport.status === "verifying" ? "#F59E0B20" : "#6B728020",
+              }]}>
+                <Text style={[{ fontSize: FontSizes.xs, fontWeight: FontWeights.bold,
+                  color: selectedReport.operatorAuthenticated ? "#10B981" :
+                    selectedReport.status === "verifying" ? "#F59E0B" : "#6B7280"
+                }]}>
+                  {selectedReport.operatorAuthenticated ? "✓ VERIFIED" :
+                    selectedReport.status === "verifying" ? "PROCESSING" :
+                    selectedReport.status === "partial" ? "PARTIAL" : "UNVERIFIED"}
+                </Text>
+              </View>
+              {selectedReport.isMocked && (
+                <View style={[{ paddingHorizontal: 8, paddingVertical: 3,
+                  borderRadius: BorderRadius.round, backgroundColor: colors.primaryGlow }]}>
+                  <Text style={[{ fontSize: FontSizes.xs, fontWeight: FontWeights.bold, color: colors.primary }]}>
+                    SIM
+                  </Text>
+                </View>
+              )}
+              {selectedReport.severity && (
+                <View style={[{ paddingHorizontal: 8, paddingVertical: 3,
+                  borderRadius: BorderRadius.round,
+                  backgroundColor: (severityColors[selectedReport.severity] || "#6B7280") + "20" }]}>
+                  <Text style={[{ fontSize: FontSizes.xs, fontWeight: FontWeights.bold,
+                    color: severityColors[selectedReport.severity] || "#6B7280" }]}>
+                    {selectedReport.severity.toUpperCase()}
+                  </Text>
+                </View>
+              )}
+            </View>
+
+            <Text style={[styles.cardLocation, { color: colors.textSecondary }]}>
+              📍 {selectedReport.location}
+            </Text>
+
+            <Text style={[styles.cardDesc, { color: colors.textSecondary }]}>
+              {selectedReport.description}
+            </Text>
+
+            {selectedReport.imageUri && (
+              <Image
+                source={{ uri: selectedReport.imageUri }}
+                style={{
+                  width: "100%",
+                  height: 120,
+                  borderRadius: BorderRadius.md,
+                  marginTop: Spacing.sm,
+                }}
+                resizeMode="cover"
+              />
+            )}
+
+            {/* Operator Auth Button */}
+            {isOperator && !selectedReport.operatorAuthenticated && (
+              <TouchableOpacity
+                style={[
+                  styles.actionBtn,
+                  { backgroundColor: "#10B981", marginTop: Spacing.sm },
+                ]}
+                onPress={() => {
+                  authenticateReport(
+                    selectedReport.id,
+                    profile?.id || "operator",
+                    "Manually verified by operator",
+                  );
+                  setSelectedReportId(null);
+                }}
+              >
+                <Ionicons name="shield-checkmark" size={14} color="#fff" />
+                <Text style={styles.actionBtnText}>Authenticate Report</Text>
+              </TouchableOpacity>
+            )}
+            {isOperator && selectedReport.operatorAuthenticated && (
+              <View style={[styles.actionBtn, { backgroundColor: "#10B98120", marginTop: Spacing.sm }]}>
+                <Ionicons name="shield-checkmark" size={14} color="#10B981" />
+                <Text style={[styles.actionBtnText, { color: "#10B981" }]}>Authenticated by Operator</Text>
+              </View>
+            )}
+
+            {/* Citizen Voting */}
+            {!isOperator && (
+              <View style={{
+                flexDirection: "row",
+                justifyContent: "space-between",
+                borderTopWidth: 1,
+                borderTopColor: colors.border,
+                paddingTop: Spacing.sm,
+                marginTop: Spacing.sm,
+              }}>
+                <TouchableOpacity style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                  <Ionicons name="thumbs-up-outline" size={16} color={colors.textSecondary} />
+                  <Text style={{ color: colors.textSecondary, fontSize: FontSizes.xs }}>
+                    Real ({selectedReport.votes?.upvotes || 0})
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                  <Ionicons name="thumbs-down-outline" size={16} color={colors.textSecondary} />
+                  <Text style={{ color: colors.textSecondary, fontSize: FontSizes.xs }}>
+                    Fake ({selectedReport.votes?.downvotes || 0})
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                  <Ionicons name="help-circle-outline" size={16} color={colors.textSecondary} />
+                  <Text style={{ color: colors.textSecondary, fontSize: FontSizes.xs }}>
+                    Unsure ({selectedReport.votes?.unsure || 0})
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            )}
+          </View>
+        )}
+
+        {/* Legend Map Key */}
+        <View
+          style={[
+            styles.legend,
             {
               backgroundColor: colors.surfaceGlass,
               borderColor: colors.border,
             },
           ]}
         >
-          <View style={styles.cardHeader}>
-            <View style={styles.cardTitleContainer}>
-              <View
-                style={[
-                  styles.severityIndicator,
-                  { backgroundColor: severityColors[selectedCrisis.severity] },
-                ]}
-              />
-              <Text style={[styles.cardTitle, { color: colors.textPrimary }]}>
-                {selectedCrisis.title}
-              </Text>
-            </View>
-            <TouchableOpacity onPress={() => setSelectedCrisisId(null)}>
-              <Ionicons
-                name="close-circle"
-                size={24}
-                color={colors.textMuted}
-              />
-            </TouchableOpacity>
-          </View>
-
-          <Text style={[styles.cardLocation, { color: colors.textSecondary }]}>
-            📍 {selectedCrisis.location.name} •{" "}
-            {selectedCrisis.affectedArea.sectors.join(", ")}
+          <Text style={[styles.legendTitle, { color: colors.textSecondary }]}>
+            SEVERITY LEVEL
           </Text>
-
-          <Text
-            style={[styles.cardDesc, { color: colors.textSecondary }]}
-            numberOfLines={3}
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.legendScroll}
           >
-            {selectedCrisis.description}
-          </Text>
-
-          <View style={styles.cardActionRow}>
-            <Text style={[styles.cardStats, { color: colors.textMuted }]}>
-              Impact:{" "}
-              {selectedCrisis.affectedArea.estimatedPopulation.toLocaleString()}{" "}
-              citizens
-            </Text>
-            <TouchableOpacity
-              style={[styles.actionBtn, { backgroundColor: colors.primary }]}
-              onPress={() => router.push(`/crisis/${selectedCrisis.id}` as any)}
-            >
-              <Text style={styles.actionBtnText}>Analyze Details</Text>
-              <Ionicons name="chevron-forward" size={14} color="#FFF" />
-            </TouchableOpacity>
-          </View>
+            {Object.entries(severityColors).map(([level, color]) => (
+              <View key={level} style={styles.legendItem}>
+                <View style={[styles.legendDot, { backgroundColor: color }]} />
+                <Text
+                  style={[styles.legendLabel, { color: colors.textSecondary }]}
+                >
+                  {level.toUpperCase()}
+                </Text>
+              </View>
+            ))}
+          </ScrollView>
         </View>
-      )}
-
-      {/* Legend Map Key */}
-      <View
-        style={[
-          styles.legend,
-          { backgroundColor: colors.surfaceGlass, borderColor: colors.border },
-        ]}
-      >
-        <Text style={[styles.legendTitle, { color: colors.textSecondary }]}>
-          SEVERITY LEVEL
-        </Text>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.legendScroll}
-        >
-          {Object.entries(severityColors).map(([level, color]) => (
-            <View key={level} style={styles.legendItem}>
-              <View style={[styles.legendDot, { backgroundColor: color }]} />
-              <Text
-                style={[styles.legendLabel, { color: colors.textSecondary }]}
-              >
-                {level.toUpperCase()}
-              </Text>
-            </View>
-          ))}
-        </ScrollView>
-      </View>
-
-      {/* Active Count Badge */}
-      <View
-        style={[
-          styles.crisisCount,
-          { backgroundColor: colors.dangerGlow, borderColor: "#EF4444" },
-        ]}
-      >
-        <Ionicons name={"radar" as any} size={16} color="#EF4444" />
-        <Text style={[styles.crisisCountText, { color: "#EF4444" }]}>
-          {filteredCrises.length} Hotspots
-        </Text>
       </View>
     </View>
   );
@@ -658,22 +767,34 @@ const styles = StyleSheet.create({
   },
   sectorLabelNode: {
     position: "absolute",
-    flexDirection: "row",
     alignItems: "center",
-    transform: [{ translateX: -15 }, { translateY: -15 }],
+    justifyContent: "center",
+    transform: [{ translateX: -40 }, { translateY: -25 }],
+    width: 80, // Giving explicit width to center text above dot
     gap: 4,
   },
+  sectorLabelBackground: {
+    backgroundColor: "rgba(10, 14, 28, 0.7)",
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 8,
+  },
   sectorDot: {
-    width: 4,
-    height: 4,
-    borderRadius: 2,
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.8,
+    shadowRadius: 2,
+    elevation: 3,
   },
   sectorNodeText: {
-    fontSize: 9,
+    fontSize: 10,
     fontFamily: "System",
     fontWeight: "bold",
     letterSpacing: 0.5,
-    opacity: 0.6,
+    textAlign: "center",
   },
   crisisMarkerContainer: {
     position: "absolute",
@@ -745,11 +866,15 @@ const styles = StyleSheet.create({
     fontWeight: FontWeights.semibold,
   },
   // Floating detail card
-  detailsCard: {
+  bottomOverlay: {
     position: "absolute",
-    bottom: Platform.OS === "ios" ? 180 : 150,
-    left: Spacing.lg,
-    right: Spacing.lg,
+    left: 0,
+    right: 0,
+    paddingHorizontal: Spacing.xl,
+    paddingBottom: Spacing.md,
+    gap: Spacing.md,
+  },
+  detailsCard: {
     padding: Spacing.lg,
     borderRadius: BorderRadius.xl,
     borderWidth: 1,
@@ -817,15 +942,10 @@ const styles = StyleSheet.create({
   },
   // Legend
   legend: {
-    position: "absolute",
-    bottom: Platform.OS === "ios" ? 110 : 85,
-    left: Spacing.lg,
-    right: Spacing.lg,
     padding: Spacing.md,
     borderRadius: BorderRadius.lg,
     borderWidth: 1,
     gap: Spacing.xs,
-    zIndex: 5,
   },
   legendTitle: {
     fontSize: 9,
@@ -853,9 +973,9 @@ const styles = StyleSheet.create({
   },
   // Hotspot Count
   crisisCount: {
-    position: "absolute",
-    top: Platform.OS === "ios" ? 120 : 90,
-    right: Spacing.lg,
+    alignSelf: "flex-end",
+    marginRight: Spacing.lg,
+    marginTop: Spacing.sm,
     flexDirection: "row",
     alignItems: "center",
     paddingHorizontal: Spacing.md,
@@ -863,7 +983,6 @@ const styles = StyleSheet.create({
     borderRadius: BorderRadius.round,
     borderWidth: 1,
     gap: 4,
-    zIndex: 10,
   },
   crisisCountText: {
     fontSize: FontSizes.xs,

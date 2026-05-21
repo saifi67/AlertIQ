@@ -5,28 +5,28 @@
 
 import { AgentInfo, CrisisTypes } from "@/constants/crisisTypes";
 import {
-    BorderRadius,
-    FontSizes,
-    FontWeights,
-    SeverityColors,
-    Spacing,
+  BorderRadius,
+  FontSizes,
+  FontWeights,
+  SeverityColors,
+  Spacing,
 } from "@/constants/theme";
 import { useTheme } from "@/hooks/useTheme";
 import type { WeatherData } from "@/services/agents/types";
 import { getWeatherData } from "@/services/api/weatherApi";
 import { Ionicons } from "@expo/vector-icons";
+import { useBottomTabBarHeight } from "@react-navigation/bottom-tabs";
 import * as Location from "expo-location";
-import { Redirect, useRouter } from "expo-router";
+import { useRouter } from "expo-router";
 import React, { useCallback, useEffect, useState } from "react";
 import {
-    Dimensions,
-    Platform,
-    RefreshControl,
-    ScrollView,
-    StyleSheet,
-    Text,
-    TouchableOpacity,
-    View,
+  Dimensions,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
@@ -36,10 +36,10 @@ import { orchestrator } from "@/services/agents/AgentOrchestrator";
 import { MockDataGeneratorAgent } from "@/services/agents/MockDataGeneratorAgent";
 import type { ActionPlan } from "@/services/agents/types";
 import { useAgentStore } from "@/store/agentStore";
+import { useAuthStore } from "@/store/authStore";
 import { useCrisisStore } from "@/store/crisisStore";
 import { useReportStore } from "@/store/reportStore";
 import { useSignalStore } from "@/store/signalStore";
-import { useAuthStore } from "@/store/authStore";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 
@@ -160,29 +160,46 @@ function formatTimeAgo(timestamp: number): string {
 export default function DashboardScreen() {
   const { colors, isDark } = useTheme();
   const router = useRouter();
+  const tabBarHeight = useBottomTabBarHeight();
   const profile = useAuthStore((state) => state.profile);
-
-  // If citizen navigates here, bounce them to the map
-  if (profile?.role === 'citizen') {
-    return <Redirect href="/map" />;
-  }
+  const defaultLocation = useAuthStore((state) => state.defaultLocation);
+  const isCitizen = profile?.role === "citizen";
   const [refreshing, setRefreshing] = useState(false);
-  const [currentWeather, setCurrentWeather] = useState<WeatherData | null>(
-    null,
-  );
+  const [currentWeather, setCurrentWeather] = useState<WeatherData | null>(null);
+  const [cityName, setCityName] = useState<string>(defaultLocation?.name || "Your City");
 
   useEffect(() => {
     (async () => {
       try {
+        // Use default location if set, else GPS
+        if (defaultLocation) {
+          setCityName(defaultLocation.name);
+          const data = await getWeatherData("normal", {
+            latitude: defaultLocation.latitude,
+            longitude: defaultLocation.longitude,
+            name: defaultLocation.name,
+          });
+          setCurrentWeather(data);
+          return;
+        }
+
         let { status } = await Location.requestForegroundPermissionsAsync();
         if (status !== "granted") {
-          console.warn("Permission to access location was denied");
           const data = await getWeatherData("normal");
           setCurrentWeather(data);
           return;
         }
 
         let location = await Location.getCurrentPositionAsync({});
+        // Try reverse geocode to get city
+        try {
+          const reverse = await Location.reverseGeocodeAsync({
+            latitude: location.coords.latitude,
+            longitude: location.coords.longitude,
+          });
+          if (reverse[0]?.city) setCityName(reverse[0].city);
+        } catch {}
+
         const data = await getWeatherData("normal", {
           latitude: location.coords.latitude,
           longitude: location.coords.longitude,
@@ -194,7 +211,7 @@ export default function DashboardScreen() {
         getWeatherData("normal").then(setCurrentWeather).catch(console.error);
       }
     })();
-  }, []);
+  }, [defaultLocation]);
 
   // Hook into agent pipeline execution state
   const { pipelineStatus, currentAgent, completedAgents } = useAgentStore();
@@ -219,7 +236,9 @@ export default function DashboardScreen() {
 
   const displayCrises = storeCrises.length > 0 ? storeCrises : MOCK_CRISES;
   const displaySignals = storeSignals.length > 0 ? storeSignals : MOCK_SIGNALS;
-  const recentReports = reports.slice(0, 3);
+  const recentReports = [...reports]
+    .sort((a, b) => b.timestamp - a.timestamp)
+    .slice(0, 3);
   const reportCounts = reports.reduce(
     (acc, report) => {
       acc[report.status] += 1;
@@ -227,6 +246,8 @@ export default function DashboardScreen() {
     },
     { verifying: 0, corroborated: 0, partial: 0, unverified: 0 },
   );
+
+  // We will conditionally render the return statement below based on the role.
 
   // Normalization Helpers
   const normalizeCrisisForUI = (
@@ -275,33 +296,11 @@ export default function DashboardScreen() {
     setTimeout(() => setRefreshing(false), 1000);
   }, []);
 
-  const handleRunPipeline = async () => {
-    if (pipelineActive) return;
-
-    try {
-      // 1. Generate realistic signals for the scenario
-      const generator = new MockDataGeneratorAgent("session-" + Date.now());
-      // Randomly select a scenario (flood, heatwave, accident)
-      const scenarios = ["flood", "heatwave", "accident"] as const;
-      const selectedScenario =
-        scenarios[Math.floor(Math.random() * scenarios.length)];
-
-      const config = {
-        scenario: selectedScenario,
-        intensity: "high" as const,
-        location: { name: "Islamabad", latitude: 33.6844, longitude: 73.0479 },
-        timeOfDay: "afternoon" as const,
-      };
-
-      const { rawSignals } = await generator.generateScenarioData(config);
-
-      // 2. Run the orchestrator pipeline (runs completely asynchronously, updates store automatically)
-      // We don't await blocking UI, the agentStore hooks will drive the running state
-      orchestrator.runFullPipeline(rawSignals);
-    } catch (error) {
-      console.error("Pipeline run failed:", error);
-    }
+  const handleRunPipeline = () => {
+    // Navigate to new simulation screen which uses static data + real APIs (no Gemini)
+    router.push("/crisis/simulation" as any);
   };
+
 
   return (
     <SafeAreaView
@@ -317,19 +316,23 @@ export default function DashboardScreen() {
           <Text
             style={[styles.headerSubtitle, { color: colors.textSecondary }]}
           >
-            Crisis Intelligence Command Center
+            {profile?.role === "citizen"
+              ? "Community Alerts & Safety Feed"
+              : "Crisis Intelligence Command Center"}
           </Text>
         </View>
         <View style={styles.headerRight}>
-          <TouchableOpacity
-            style={[
-              styles.headerButton,
-              { backgroundColor: colors.surfaceElevated },
-            ]}
-            onPress={() => router.push("/agent/workflow" as any)}
-          >
-            <Ionicons name="git-network" size={20} color={colors.primary} />
-          </TouchableOpacity>
+          {profile?.role === "operator" && (
+            <TouchableOpacity
+              style={[
+                styles.headerButton,
+                { backgroundColor: colors.surfaceElevated },
+              ]}
+              onPress={() => router.push("/agent/workflow" as any)}
+            >
+              <Ionicons name="git-network" size={20} color={colors.primary} />
+            </TouchableOpacity>
+          )}
           <View
             style={[
               styles.liveIndicator,
@@ -348,6 +351,7 @@ export default function DashboardScreen() {
 
       <ScrollView
         style={styles.scrollView}
+        contentContainerStyle={{ paddingBottom: tabBarHeight + Spacing.xl }}
         showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
@@ -361,430 +365,754 @@ export default function DashboardScreen() {
         {/* Real Weather Widget */}
         {currentWeather && (
           <View
-            style={{
-              marginHorizontal: Spacing.md,
-              marginTop: Spacing.md,
-              padding: Spacing.md,
-              backgroundColor: colors.surface,
-              borderRadius: BorderRadius.lg,
-              borderWidth: 1,
-              borderColor: colors.border,
-              flexDirection: "row",
-              alignItems: "center",
-            }}
+            style={[
+              styles.weatherWidget,
+              { backgroundColor: isDark ? "#1E293B" : "#EFF6FF", borderColor: isDark ? "#334155" : "#BFDBFE" },
+            ]}
           >
-            <Ionicons name="partly-sunny" size={36} color="#06B6D4" />
-            <View style={{ marginLeft: Spacing.md }}>
-              <Text
-                style={{
-                  color: colors.textPrimary,
-                  fontSize: FontSizes.lg,
-                  fontWeight: FontWeights.bold,
-                }}
-              >
-                {currentWeather.temperature}°C —{" "}
-                {currentWeather.condition.charAt(0).toUpperCase() +
-                  currentWeather.condition.slice(1)}
+            <View style={styles.weatherLeft}>
+              <Ionicons
+                name={
+                  currentWeather.condition.includes("rain") ? "rainy" :
+                  currentWeather.condition.includes("cloud") ? "cloudy" :
+                  currentWeather.condition.includes("storm") ? "thunderstorm" :
+                  "sunny"
+                }
+                size={40}
+                color={isDark ? "#93C5FD" : "#3B82F6"}
+              />
+            </View>
+            <View style={styles.weatherCenter}>
+              <Text style={[styles.weatherCity, { color: colors.textPrimary }]}>
+                📍 {isCitizen ? cityName : currentWeather.location.name}
               </Text>
-              <Text
-                style={{
-                  color: colors.textSecondary,
-                  fontSize: FontSizes.sm,
-                  marginTop: 2,
-                }}
-              >
-                📍 {currentWeather.location.name} • Wind:{" "}
-                {currentWeather.windSpeed}km/h • Humidity:{" "}
-                {currentWeather.humidity}%
+              <Text style={[styles.weatherTemp, { color: colors.textPrimary }]}>
+                {currentWeather.temperature}°C
               </Text>
+              <Text style={[styles.weatherCondition, { color: colors.textSecondary }]}>
+                {currentWeather.condition.charAt(0).toUpperCase() + currentWeather.condition.slice(1)}
+              </Text>
+            </View>
+            <View style={styles.weatherRight}>
+              <View style={styles.weatherStat}>
+                <Ionicons name="water" size={12} color={colors.textMuted} />
+                <Text style={[styles.weatherStatText, { color: colors.textMuted }]}>{currentWeather.humidity}%</Text>
+              </View>
+              <View style={styles.weatherStat}>
+                <Ionicons name="speedometer" size={12} color={colors.textMuted} />
+                <Text style={[styles.weatherStatText, { color: colors.textMuted }]}>{currentWeather.windSpeed}km/h</Text>
+              </View>
+              {currentWeather.precipitation !== undefined && (
+                <View style={styles.weatherStat}>
+                  <Ionicons name="rainy" size={12} color={colors.textMuted} />
+                  <Text style={[styles.weatherStatText, { color: colors.textMuted }]}>{currentWeather.precipitation}mm</Text>
+                </View>
+              )}
             </View>
           </View>
         )}
 
-        {/* Citizen Verification Panel */}
-        <View
-          style={[
-            styles.verificationPanel,
-            { backgroundColor: colors.surface, borderColor: colors.border },
-          ]}
-        >
-          <View style={styles.verificationHeader}>
-            <View>
-              <Text style={[styles.panelTitle, { color: colors.textPrimary }]}>
-                Citizen Verification
-              </Text>
-              <Text
-                style={[styles.panelSubtitle, { color: colors.textSecondary }]}
+        {isCitizen ? (
+          <View style={{ paddingHorizontal: Spacing.md, paddingBottom: Spacing.xl }}>
+            {/* City Alerts Banner */}
+            <View style={[styles.cityAlertBanner, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+              <View style={[styles.cityAlertIcon, { backgroundColor: "#EF444420" }]}>
+                <Ionicons name="warning" size={22} color="#EF4444" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.cityAlertTitle, { color: colors.textPrimary }]}>
+                  {cityName} Safety Feed
+                </Text>
+                <Text style={[styles.cityAlertSub, { color: colors.textSecondary }]}>
+                  Live community alerts for your area
+                </Text>
+              </View>
+              <TouchableOpacity
+                style={[styles.reportNowBtn, { backgroundColor: colors.primary }]}
+                onPress={() => router.push("/report" as any)}
               >
-                Report corroboration is now visible in real time
-              </Text>
+                <Ionicons name="add" size={14} color="#fff" />
+                <Text style={styles.reportNowText}>Report</Text>
+              </TouchableOpacity>
             </View>
-            <TouchableOpacity
-              style={[styles.panelAction, { backgroundColor: colors.primary }]}
-              onPress={() => router.push("/report" as any)}
-            >
-              <Ionicons name="create-outline" size={14} color="#FFF" />
-              <Text style={styles.panelActionText}>New Report</Text>
-            </TouchableOpacity>
-          </View>
 
-          <View style={styles.verificationStats}>
-            <VerificationStat
-              label="Verifying"
-              value={reportCounts.verifying}
-              color="#F59E0B"
-            />
-            <VerificationStat
-              label="Corroborated"
-              value={reportCounts.corroborated}
-              color="#10B981"
-            />
-            <VerificationStat
-              label="Partial"
-              value={reportCounts.partial}
-              color="#F59E0B"
-            />
-            <VerificationStat
-              label="Unverified"
-              value={reportCounts.unverified}
-              color="#6B7280"
-            />
-          </View>
 
-          <View style={styles.recentReportsList}>
-            {recentReports.length > 0 ? (
-              recentReports.map((report) => {
-                const badgeColor =
-                  report.status === "corroborated"
-                    ? "#10B981"
-                    : report.status === "partial"
-                      ? "#F59E0B"
-                      : report.status === "verifying"
-                        ? "#F59E0B"
-                        : "#6B7280";
+            {/* City Signals from store */}
+            {displaySignals.slice(0, 4).map((sig: any) => {
+              const source = sig.source || "social_media";
+              const srcInfo = sourceIcons[source] || { icon: "alert", color: colors.primary };
+              const isCrit = sig.severity === "critical";
+              return (
+                <View
+                  key={sig.id}
+                  style={[styles.socialCard, { backgroundColor: colors.surface, borderColor: isCrit ? "#EF444440" : colors.border }]}
+                >
+                  <View style={styles.socialCardHeader}>
+                    <View style={[styles.socialSourceDot, { backgroundColor: srcInfo.color + "20" }]}>
+                      <Ionicons name={srcInfo.icon as any} size={14} color={srcInfo.color} />
+                    </View>
+                    <Text style={[styles.socialSourceLabel, { color: srcInfo.color }]}>{source.replace("_", " ").toUpperCase()}</Text>
+                    {isCrit && (
+                      <View style={styles.critBadge}>
+                        <Text style={styles.critBadgeText}>ALERT</Text>
+                      </View>
+                    )}
+                    <Text style={[styles.socialTime, { color: colors.textMuted }]}>{formatTimeAgo(sig.time || Date.now())}</Text>
+                  </View>
+                  <Text style={[styles.socialText, { color: colors.textPrimary }]}>
+                    {sig.text || sig.content || ""}
+                  </Text>
+                </View>
+              );
+            })}
 
-                return (
+            {/* Community Reports */}
+            <Text style={[styles.sectionTitle2, { color: colors.textPrimary }]}>Community Reports</Text>
+            <View style={styles.statsRow}>
+              {[
+                { label: "Verifying", val: reportCounts.verifying, col: "#F59E0B" },
+                { label: "Confirmed", val: reportCounts.corroborated, col: "#10B981" },
+                { label: "Unverified", val: reportCounts.unverified, col: "#6B7280" },
+              ].map((s) => (
+                <View key={s.label} style={[styles.statPill, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                  <Text style={[styles.statPillVal, { color: s.col }]}>{s.val}</Text>
+                  <Text style={[styles.statPillLabel, { color: colors.textMuted }]}>{s.label}</Text>
+                </View>
+              ))}
+            </View>
+
+            {/* Community report list */}
+            {reports.length === 0 ? (
+              <Text style={{ color: colors.textMuted, textAlign: "center", marginTop: Spacing.lg }}>
+                No community reports yet. Be the first to report!
+              </Text>
+            ) : (
+              reports.slice(0, 5).map((report) => (
+                <View
+                  key={report.id}
+
+                  style={{
+                    backgroundColor: colors.surface,
+                    borderRadius: BorderRadius.lg,
+                    padding: Spacing.md,
+                    marginBottom: Spacing.md,
+                    borderWidth: 1,
+                    borderColor: colors.border,
+                  }}
+                >
                   <View
-                    key={report.id}
-                    style={[styles.reportRow, { borderColor: colors.border }]}
+                    style={{
+                      flexDirection: "row",
+                      justifyContent: "space-between",
+                      alignItems: "flex-start",
+                      marginBottom: Spacing.sm,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        color: colors.textPrimary,
+                        fontWeight: FontWeights.bold,
+                        fontSize: FontSizes.md,
+                        flex: 1,
+                      }}
+                    >
+                      {report.category.toUpperCase()}
+                    </Text>
+                    <Text
+                      style={{
+                        color:
+                          SeverityColors[
+                            report.severity as keyof typeof SeverityColors
+                          ],
+                        fontSize: FontSizes.xs,
+                        fontWeight: FontWeights.bold,
+                      }}
+                    >
+                      {report.severity.toUpperCase()}
+                    </Text>
+                  </View>
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      gap: 6,
+                      marginBottom: Spacing.sm,
+                      flexWrap: "wrap",
+                    }}
                   >
                     <View
+                      style={{
+                        paddingHorizontal: 8,
+                        paddingVertical: 4,
+                        borderRadius: BorderRadius.round,
+                        backgroundColor: colors.surfaceElevated,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          color: colors.textSecondary,
+                          fontSize: FontSizes.xs,
+                        }}
+                      >
+                        {report.status === "corroborated"
+                          ? "Trusted"
+                          : report.status === "partial"
+                            ? "Partially confirmed"
+                            : report.status === "verifying"
+                              ? "Under review"
+                              : "Unverified"}
+                      </Text>
+                    </View>
+                    <View
+                      style={{
+                        paddingHorizontal: 8,
+                        paddingVertical: 4,
+                        borderRadius: BorderRadius.round,
+                        backgroundColor: colors.surfaceElevated,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          color: colors.textSecondary,
+                          fontSize: FontSizes.xs,
+                        }}
+                      >
+                        {report.coordinates ? "Pinned" : "Text-only"}
+                      </Text>
+                    </View>
+                  </View>
+                  <Text
+                    style={{
+                      color: colors.textSecondary,
+                      marginBottom: Spacing.sm,
+                    }}
+                  >
+                    {report.description}
+                  </Text>
+                  <Text
+                    style={{
+                      color: colors.primary,
+                      fontSize: FontSizes.xs,
+                      marginBottom: Spacing.md,
+                    }}
+                  >
+                    📍 {report.location}
+                  </Text>
+
+                  {/* Voting UI */}
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      justifyContent: "space-between",
+                      borderTopWidth: 1,
+                      borderTopColor: colors.border,
+                      paddingTop: Spacing.sm,
+                    }}
+                  >
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 4,
+                        opacity: 0.9,
+                      }}
+                    >
+                      <Ionicons
+                        name="thumbs-up-outline"
+                        size={18}
+                        color={colors.textSecondary}
+                      />
+                      <Text
+                        style={{
+                          color: colors.textSecondary,
+                          fontSize: FontSizes.xs,
+                        }}
+                      >
+                        Auth ({report.votes?.upvotes || 0})
+                      </Text>
+                    </View>
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 4,
+                        opacity: 0.9,
+                      }}
+                    >
+                      <Ionicons
+                        name="thumbs-down-outline"
+                        size={18}
+                        color={colors.textSecondary}
+                      />
+                      <Text
+                        style={{
+                          color: colors.textSecondary,
+                          fontSize: FontSizes.xs,
+                        }}
+                      >
+                        Fake ({report.votes?.downvotes || 0})
+                      </Text>
+                    </View>
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 4,
+                        opacity: 0.9,
+                      }}
+                    >
+                      <Ionicons
+                        name="help-circle-outline"
+                        size={18}
+                        color={colors.textSecondary}
+                      />
+                      <Text
+                        style={{
+                          color: colors.textSecondary,
+                          fontSize: FontSizes.xs,
+                        }}
+                      >
+                        Unsure ({report.votes?.unsure || 0})
+                      </Text>
+                    </View>
+                  </View>
+                </View>
+              ))
+            )}
+          </View>
+        ) : (
+          <>
+            {/* Citizen Verification Panel for Operator */}
+            <View
+              style={[
+                styles.verificationPanel,
+                { backgroundColor: colors.surface, borderColor: colors.border },
+              ]}
+            >
+              <View style={styles.verificationHeader}>
+                <View>
+                  <Text
+                    style={[styles.panelTitle, { color: colors.textPrimary }]}
+                  >
+                    Citizen Verification
+                  </Text>
+                  <Text
+                    style={[
+                      styles.panelSubtitle,
+                      { color: colors.textSecondary },
+                    ]}
+                  >
+                    Report corroboration is now visible in real time
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  style={[
+                    styles.panelAction,
+                    { backgroundColor: colors.primary },
+                  ]}
+                  onPress={() => router.push("/report" as any)}
+                >
+                  <Ionicons name="create-outline" size={14} color="#FFF" />
+                  <Text style={styles.panelActionText}>New Report</Text>
+                </TouchableOpacity>
+              </View>
+
+              <View style={styles.verificationStats}>
+                <VerificationStat
+                  label="Verifying"
+                  value={reportCounts.verifying}
+                  color="#F59E0B"
+                />
+                <VerificationStat
+                  label="Corroborated"
+                  value={reportCounts.corroborated}
+                  color="#10B981"
+                />
+                <VerificationStat
+                  label="Partial"
+                  value={reportCounts.partial}
+                  color="#F59E0B"
+                />
+                <VerificationStat
+                  label="Unverified"
+                  value={reportCounts.unverified}
+                  color="#6B7280"
+                />
+              </View>
+
+              <View style={styles.recentReportsList}>
+                {recentReports.length > 0 ? (
+                  recentReports.map((report) => {
+                    const badgeColor =
+                      report.status === "corroborated"
+                        ? "#10B981"
+                        : report.status === "partial"
+                          ? "#F59E0B"
+                          : report.status === "verifying"
+                            ? "#F59E0B"
+                            : "#6B7280";
+
+                    return (
+                      <View
+                        key={report.id}
+                        style={[
+                          styles.reportRow,
+                          { borderColor: colors.border },
+                        ]}
+                      >
+                        <View
+                          style={[
+                            styles.reportDot,
+                            { backgroundColor: badgeColor },
+                          ]}
+                        />
+                        <View style={styles.reportTextCol}>
+                          <Text
+                            style={[
+                              styles.reportTitle,
+                              { color: colors.textPrimary },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {report.category.toUpperCase()} • {report.location}
+                          </Text>
+                          <Text
+                            style={[
+                              styles.reportMeta,
+                              { color: colors.textSecondary },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {report.status.toUpperCase()} •{" "}
+                            {report.reasoning || "Waiting for corroboration"}
+                          </Text>
+                        </View>
+                        <Text
+                          style={[
+                            styles.reportConfidence,
+                            { color: badgeColor },
+                          ]}
+                        >
+                          {typeof report.confidence === "number"
+                            ? `${Math.round(report.confidence * 100)}%`
+                            : "..."}
+                        </Text>
+                      </View>
+                    );
+                  })
+                ) : (
+                  <View style={styles.emptyReportsState}>
+                    <Ionicons
+                      name="shield-checkmark-outline"
+                      size={18}
+                      color={colors.textMuted}
+                    />
+                    <Text
                       style={[
-                        styles.reportDot,
-                        { backgroundColor: badgeColor },
+                        styles.emptyReportsText,
+                        { color: colors.textSecondary },
+                      ]}
+                    >
+                      No citizen reports yet. Submit one to see corroboration
+                      here.
+                    </Text>
+                  </View>
+                )}
+              </View>
+            </View>
+
+            {/* Stats Overview */}
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              style={styles.statsScroll}
+              contentContainerStyle={styles.statsContainer}
+            >
+              <StatCard
+                icon="alert-circle"
+                label="Active Crises"
+                value={activeCrisesCount.toString()}
+                color="#EF4444"
+                colors={colors}
+              />
+              <StatCard
+                icon="pulse"
+                label="Signals"
+                value={signalsProcessedCount.toString()}
+                color="#06B6D4"
+                colors={colors}
+              />
+              <StatCard
+                icon="checkmark-circle"
+                label="Actions"
+                value={actionsTakenCount.toString()}
+                color="#10B981"
+                colors={colors}
+              />
+              <StatCard
+                icon="time"
+                label="Avg Response"
+                value={MOCK_STATS.avgResponseTime}
+                color="#F59E0B"
+                colors={colors}
+              />
+            </ScrollView>
+
+            {/* Signal Sources */}
+            <View
+              style={[
+                styles.sourcesBar,
+                { backgroundColor: colors.surface, borderColor: colors.border },
+              ]}
+            >
+              <Text
+                style={[styles.sectionLabel, { color: colors.textSecondary }]}
+              >
+                DATA SOURCES
+              </Text>
+              <View style={styles.sourcesRow}>
+                {Object.entries(sourceIcons).map(([key, { icon, color }]) => (
+                  <View key={key} style={styles.sourceItem}>
+                    <Ionicons name={icon as any} size={16} color={color} />
+                    <View
+                      style={[
+                        styles.sourceStatusDot,
+                        { backgroundColor: "#10B981" },
                       ]}
                     />
-                    <View style={styles.reportTextCol}>
+                  </View>
+                ))}
+              </View>
+            </View>
+
+            {/* Run Pipeline Button */}
+            <TouchableOpacity
+              style={[
+                styles.pipelineButton,
+                {
+                  backgroundColor: pipelineActive
+                    ? colors.primaryGlow
+                    : colors.surface,
+                  borderColor: pipelineActive ? colors.primary : colors.border,
+                },
+              ]}
+              onPress={handleRunPipeline}
+              activeOpacity={0.7}
+            >
+              <View style={styles.pipelineButtonContent}>
+                <Ionicons
+                  name={pipelineActive ? "sync" : "play-circle"}
+                  size={24}
+                  color={colors.primary}
+                />
+                <View style={styles.pipelineButtonText}>
+                  <Text
+                    style={[
+                      styles.pipelineTitle,
+                      { color: colors.textPrimary },
+                    ]}
+                  >
+                    {pipelineActive
+                      ? "Pipeline Running..."
+                      : "Run Crisis Analysis Pipeline"}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.pipelineSubtitle,
+                      { color: colors.textSecondary },
+                    ]}
+                  >
+                    {pipelineActive
+                      ? "Analyzing signals → Detecting crises → Planning response"
+                      : "Ingest signals, detect crises, and plan coordinated response"}
+                  </Text>
+                </View>
+
+                <Text
+                  style={{
+                    color: colors.textMuted,
+                    fontSize: FontSizes.xs,
+                    marginTop: Spacing.sm,
+                  }}
+                >
+                  Report voting is system-only. Citizens can view status, but
+                  cannot mark reports themselves.
+                </Text>
+                <Ionicons
+                  name="chevron-forward"
+                  size={20}
+                  color={colors.textMuted}
+                />
+              </View>
+              {pipelineActive && (
+                <View style={styles.pipelineStages}>
+                  {["Ingestion", "Detection", "Planning", "Simulation"].map(
+                    (stage, i) => {
+                      const agentStageNames: AgentName[] = [
+                        "signal_ingestion",
+                        "crisis_detection",
+                        "action_planning",
+                        "simulation",
+                      ];
+                      const isCompleted = completedAgents.includes(
+                        agentStageNames[i],
+                      );
+                      const isActive = currentAgent === agentStageNames[i];
+                      const stageColor = isCompleted
+                        ? "#10B981"
+                        : isActive
+                          ? colors.primary
+                          : colors.textMuted;
+
+                      return (
+                        <View key={stage} style={styles.pipelineStage}>
+                          <View
+                            style={[
+                              styles.stageDot,
+                              {
+                                backgroundColor: stageColor,
+                              },
+                            ]}
+                          />
+                          <Text
+                            style={[
+                              styles.stageLabel,
+                              {
+                                color: stageColor,
+                              },
+                            ]}
+                          >
+                            {stage}
+                          </Text>
+                        </View>
+                      );
+                    },
+                  )}
+                </View>
+              )}
+            </TouchableOpacity>
+
+            {/* Active Crises */}
+            <View style={styles.section}>
+              <View style={styles.sectionHeader}>
+                <Text
+                  style={[styles.sectionTitle, { color: colors.textPrimary }]}
+                >
+                  Active Crises
+                </Text>
+                <TouchableOpacity>
+                  <Text style={[styles.seeAll, { color: colors.primary }]}>
+                    See All
+                  </Text>
+                </TouchableOpacity>
+              </View>
+              {displayCrises.map((crisis) => {
+                const normalized = normalizeCrisisForUI(crisis, actionPlans);
+                return (
+                  <CrisisCard
+                    key={normalized.id}
+                    crisis={normalized}
+                    colors={colors}
+                    onPress={() =>
+                      router.push(`/crisis/${normalized.id}` as any)
+                    }
+                  />
+                );
+              })}
+            </View>
+
+            {/* Live Signal Feed */}
+            <View style={styles.section}>
+              <View style={styles.sectionHeader}>
+                <Text
+                  style={[styles.sectionTitle, { color: colors.textPrimary }]}
+                >
+                  Live Signal Feed
+                </Text>
+                <View style={styles.signalBadge}>
+                  <View
+                    style={[styles.signalDot, { backgroundColor: "#10B981" }]}
+                  />
+                  <Text
+                    style={[
+                      styles.signalCount,
+                      { color: colors.textSecondary },
+                    ]}
+                  >
+                    {displaySignals.length} signals
+                  </Text>
+                </View>
+              </View>
+              {displaySignals.map((signal) => {
+                const normalized = normalizeSignalForUI(signal);
+                return (
+                  <SignalItem
+                    key={normalized.id}
+                    signal={normalized}
+                    colors={colors}
+                  />
+                );
+              })}
+            </View>
+
+            {/* Agent Status Quick View */}
+            <View style={styles.section}>
+              <View style={styles.sectionHeader}>
+                <Text
+                  style={[styles.sectionTitle, { color: colors.textPrimary }]}
+                >
+                  Agent Status
+                </Text>
+                <TouchableOpacity
+                  onPress={() => router.push("/agent/workflow" as any)}
+                >
+                  <Text style={[styles.seeAll, { color: colors.primary }]}>
+                    View Pipeline
+                  </Text>
+                </TouchableOpacity>
+              </View>
+              <View
+                style={[
+                  styles.agentGrid,
+                  {
+                    backgroundColor: colors.surface,
+                    borderColor: colors.border,
+                  },
+                ]}
+              >
+                {Object.entries(AgentInfo)
+                  .slice(0, 4)
+                  .map(([key, agent]) => (
+                    <View key={key} style={styles.agentItem}>
+                      <View
+                        style={[
+                          styles.agentIcon,
+                          { backgroundColor: agent.color + "20" },
+                        ]}
+                      >
+                        <Ionicons
+                          name={agent.icon as any}
+                          size={18}
+                          color={agent.color}
+                        />
+                      </View>
                       <Text
                         style={[
-                          styles.reportTitle,
+                          styles.agentName,
                           { color: colors.textPrimary },
                         ]}
                         numberOfLines={1}
                       >
-                        {report.category.toUpperCase()} • {report.location}
+                        {agent.label}
                       </Text>
-                      <Text
-                        style={[
-                          styles.reportMeta,
-                          { color: colors.textSecondary },
-                        ]}
-                        numberOfLines={1}
-                      >
-                        {report.status.toUpperCase()} •{" "}
-                        {report.reasoning || "Waiting for corroboration"}
+                      <Text style={[styles.agentStatus, { color: "#10B981" }]}>
+                        Active
                       </Text>
                     </View>
-                    <Text
-                      style={[styles.reportConfidence, { color: badgeColor }]}
-                    >
-                      {typeof report.confidence === "number"
-                        ? `${Math.round(report.confidence * 100)}%`
-                        : "..."}
-                    </Text>
-                  </View>
-                );
-              })
-            ) : (
-              <View style={styles.emptyReportsState}>
-                <Ionicons
-                  name="shield-checkmark-outline"
-                  size={18}
-                  color={colors.textMuted}
-                />
-                <Text
-                  style={[
-                    styles.emptyReportsText,
-                    { color: colors.textSecondary },
-                  ]}
-                >
-                  No citizen reports yet. Submit one to see corroboration here.
-                </Text>
+                  ))}
               </View>
-            )}
-          </View>
-        </View>
-
-        {/* Stats Overview */}
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          style={styles.statsScroll}
-          contentContainerStyle={styles.statsContainer}
-        >
-          <StatCard
-            icon="alert-circle"
-            label="Active Crises"
-            value={activeCrisesCount.toString()}
-            color="#EF4444"
-            colors={colors}
-          />
-          <StatCard
-            icon="pulse"
-            label="Signals"
-            value={signalsProcessedCount.toString()}
-            color="#06B6D4"
-            colors={colors}
-          />
-          <StatCard
-            icon="checkmark-circle"
-            label="Actions"
-            value={actionsTakenCount.toString()}
-            color="#10B981"
-            colors={colors}
-          />
-          <StatCard
-            icon="time"
-            label="Avg Response"
-            value={MOCK_STATS.avgResponseTime}
-            color="#F59E0B"
-            colors={colors}
-          />
-        </ScrollView>
-
-        {/* Signal Sources */}
-        <View
-          style={[
-            styles.sourcesBar,
-            { backgroundColor: colors.surface, borderColor: colors.border },
-          ]}
-        >
-          <Text style={[styles.sectionLabel, { color: colors.textSecondary }]}>
-            DATA SOURCES
-          </Text>
-          <View style={styles.sourcesRow}>
-            {Object.entries(sourceIcons).map(([key, { icon, color }]) => (
-              <View key={key} style={styles.sourceItem}>
-                <Ionicons name={icon as any} size={16} color={color} />
-                <View
-                  style={[
-                    styles.sourceStatusDot,
-                    { backgroundColor: "#10B981" },
-                  ]}
-                />
-              </View>
-            ))}
-          </View>
-        </View>
-
-        {/* Run Pipeline Button */}
-        <TouchableOpacity
-          style={[
-            styles.pipelineButton,
-            {
-              backgroundColor: pipelineActive
-                ? colors.primaryGlow
-                : colors.surface,
-              borderColor: pipelineActive ? colors.primary : colors.border,
-            },
-          ]}
-          onPress={handleRunPipeline}
-          activeOpacity={0.7}
-        >
-          <View style={styles.pipelineButtonContent}>
-            <Ionicons
-              name={pipelineActive ? "sync" : "play-circle"}
-              size={24}
-              color={colors.primary}
-            />
-            <View style={styles.pipelineButtonText}>
-              <Text
-                style={[styles.pipelineTitle, { color: colors.textPrimary }]}
-              >
-                {pipelineActive
-                  ? "Pipeline Running..."
-                  : "Run Crisis Analysis Pipeline"}
-              </Text>
-              <Text
-                style={[
-                  styles.pipelineSubtitle,
-                  { color: colors.textSecondary },
-                ]}
-              >
-                {pipelineActive
-                  ? "Analyzing signals → Detecting crises → Planning response"
-                  : "Ingest signals, detect crises, and plan coordinated response"}
-              </Text>
             </View>
-            <Ionicons
-              name="chevron-forward"
-              size={20}
-              color={colors.textMuted}
-            />
-          </View>
-          {pipelineActive && (
-            <View style={styles.pipelineStages}>
-              {["Ingestion", "Detection", "Planning", "Simulation"].map(
-                (stage, i) => {
-                  const agentStageNames: AgentName[] = [
-                    "signal_ingestion",
-                    "crisis_detection",
-                    "action_planning",
-                    "simulation",
-                  ];
-                  const isCompleted = completedAgents.includes(
-                    agentStageNames[i],
-                  );
-                  const isActive = currentAgent === agentStageNames[i];
-                  const stageColor = isCompleted
-                    ? "#10B981"
-                    : isActive
-                      ? colors.primary
-                      : colors.textMuted;
-
-                  return (
-                    <View key={stage} style={styles.pipelineStage}>
-                      <View
-                        style={[
-                          styles.stageDot,
-                          {
-                            backgroundColor: stageColor,
-                          },
-                        ]}
-                      />
-                      <Text
-                        style={[
-                          styles.stageLabel,
-                          {
-                            color: stageColor,
-                          },
-                        ]}
-                      >
-                        {stage}
-                      </Text>
-                    </View>
-                  );
-                },
-              )}
-            </View>
-          )}
-        </TouchableOpacity>
-
-        {/* Active Crises */}
-        <View style={styles.section}>
-          <View style={styles.sectionHeader}>
-            <Text style={[styles.sectionTitle, { color: colors.textPrimary }]}>
-              Active Crises
-            </Text>
-            <TouchableOpacity>
-              <Text style={[styles.seeAll, { color: colors.primary }]}>
-                See All
-              </Text>
-            </TouchableOpacity>
-          </View>
-          {displayCrises.map((crisis) => {
-            const normalized = normalizeCrisisForUI(crisis, actionPlans);
-            return (
-              <CrisisCard
-                key={normalized.id}
-                crisis={normalized}
-                colors={colors}
-                onPress={() => router.push(`/crisis/${normalized.id}` as any)}
-              />
-            );
-          })}
-        </View>
-
-        {/* Live Signal Feed */}
-        <View style={styles.section}>
-          <View style={styles.sectionHeader}>
-            <Text style={[styles.sectionTitle, { color: colors.textPrimary }]}>
-              Live Signal Feed
-            </Text>
-            <View style={styles.signalBadge}>
-              <View
-                style={[styles.signalDot, { backgroundColor: "#10B981" }]}
-              />
-              <Text
-                style={[styles.signalCount, { color: colors.textSecondary }]}
-              >
-                {displaySignals.length} signals
-              </Text>
-            </View>
-          </View>
-          {displaySignals.map((signal) => {
-            const normalized = normalizeSignalForUI(signal);
-            return (
-              <SignalItem
-                key={normalized.id}
-                signal={normalized}
-                colors={colors}
-              />
-            );
-          })}
-        </View>
-
-        {/* Agent Status Quick View */}
-        <View style={styles.section}>
-          <View style={styles.sectionHeader}>
-            <Text style={[styles.sectionTitle, { color: colors.textPrimary }]}>
-              Agent Status
-            </Text>
-            <TouchableOpacity
-              onPress={() => router.push("/agent/workflow" as any)}
-            >
-              <Text style={[styles.seeAll, { color: colors.primary }]}>
-                View Pipeline
-              </Text>
-            </TouchableOpacity>
-          </View>
-          <View
-            style={[
-              styles.agentGrid,
-              { backgroundColor: colors.surface, borderColor: colors.border },
-            ]}
-          >
-            {Object.entries(AgentInfo)
-              .slice(0, 4)
-              .map(([key, agent]) => (
-                <View key={key} style={styles.agentItem}>
-                  <View
-                    style={[
-                      styles.agentIcon,
-                      { backgroundColor: agent.color + "20" },
-                    ]}
-                  >
-                    <Ionicons
-                      name={agent.icon as any}
-                      size={18}
-                      color={agent.color}
-                    />
-                  </View>
-                  <Text
-                    style={[styles.agentName, { color: colors.textPrimary }]}
-                    numberOfLines={1}
-                  >
-                    {agent.label}
-                  </Text>
-                  <Text style={[styles.agentStatus, { color: "#10B981" }]}>
-                    Active
-                  </Text>
-                </View>
-              ))}
-          </View>
-        </View>
-
-        <View style={{ height: Platform.OS === "ios" ? 120 : 100 }} />
+          </>
+        )}
       </ScrollView>
     </SafeAreaView>
   );
@@ -839,14 +1167,12 @@ function VerificationStat({
   return (
     <View
       style={[
-        styles.verificationStat,
+        styles.statCard,
         { backgroundColor: colors.surfaceElevated, borderColor: color + "40" },
       ]}
     >
-      <Text style={[styles.verificationStatValue, { color }]}>{value}</Text>
-      <Text
-        style={[styles.verificationStatLabel, { color: colors.textSecondary }]}
-      >
+      <Text style={[styles.statValue, { color }]}>{value}</Text>
+      <Text style={[styles.statLabel, { color: colors.textSecondary }]}>
         {label}
       </Text>
     </View>
@@ -870,23 +1196,6 @@ function CrisisCard({
     actionCount: number;
     signalCount: number;
     status: string;
-  };
-  verificationStat: {
-    flexBasis: "48%";
-    padding: Spacing.md;
-    borderRadius: BorderRadius.lg;
-    borderWidth: 1;
-    gap: 2;
-  };
-  verificationStatValue: {
-    fontSize: FontSizes.xl;
-    fontWeight: FontWeights.bold;
-  };
-  verificationStatLabel: {
-    fontSize: FontSizes.xs;
-    fontWeight: FontWeights.medium;
-    textTransform: "uppercase";
-    letterSpacing: 0.5;
   };
   colors: any;
   onPress: () => void;
@@ -1220,6 +1529,26 @@ const styles = StyleSheet.create({
     flexWrap: "wrap",
     gap: Spacing.sm,
   },
+  verificationStat: {
+    flexBasis: "48%",
+    padding: Spacing.md,
+    borderRadius: BorderRadius.lg,
+    borderWidth: 1,
+    gap: 2,
+  },
+  verificationStatValue: {
+    fontSize: FontSizes.xl,
+    fontWeight: FontWeights.bold,
+  },
+  verificationStatLabel: {
+    fontSize: FontSizes.xs,
+    fontWeight: FontWeights.medium,
+    textTransform: "uppercase",
+    letterSpacing: 0.5,
+  },
+  recentReportsList: {
+    gap: Spacing.xs,
+  },
   reportRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -1246,6 +1575,22 @@ const styles = StyleSheet.create({
   reportConfidence: {
     fontSize: FontSizes.sm,
     fontWeight: FontWeights.bold,
+  },
+  communityStatChip: {
+    minWidth: 72,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: Spacing.sm,
+    borderRadius: BorderRadius.lg,
+    borderWidth: 1,
+    alignItems: "center",
+  },
+  communityStatValue: {
+    fontSize: FontSizes.md,
+    fontWeight: FontWeights.bold,
+  },
+  communityStatLabel: {
+    fontSize: FontSizes.xs,
+    marginTop: 2,
   },
   emptyReportsState: {
     flexDirection: "row",
@@ -1406,4 +1751,112 @@ const styles = StyleSheet.create({
     fontSize: FontSizes.xs,
     fontWeight: FontWeights.semibold,
   },
+
+  // ─── Weather Widget ────────────────────────────────────────────────────────
+  weatherWidget: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginHorizontal: Spacing.md,
+    marginTop: Spacing.md,
+    padding: Spacing.md,
+    borderRadius: BorderRadius.xl,
+    borderWidth: 1,
+    gap: Spacing.md,
+  },
+  weatherLeft: { width: 52, alignItems: "center" },
+  weatherCenter: { flex: 1 },
+  weatherCity: { fontSize: FontSizes.xs, fontWeight: FontWeights.medium, marginBottom: 2 },
+  weatherTemp: { fontSize: 28, fontWeight: FontWeights.heavy, lineHeight: 32 },
+  weatherCondition: { fontSize: FontSizes.sm, marginTop: 2 },
+  weatherRight: { gap: 4, alignItems: "flex-end" },
+  weatherStat: { flexDirection: "row", alignItems: "center", gap: 3 },
+  weatherStatText: { fontSize: FontSizes.xs },
+
+  // ─── City Alert Banner ────────────────────────────────────────────────────
+  cityAlertBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    padding: Spacing.md,
+    borderRadius: BorderRadius.xl,
+    borderWidth: 1,
+    marginTop: Spacing.lg,
+    marginBottom: Spacing.md,
+    gap: Spacing.sm,
+  },
+  cityAlertIcon: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  cityAlertTitle: { fontSize: FontSizes.md, fontWeight: FontWeights.bold },
+  cityAlertSub: { fontSize: FontSizes.xs, marginTop: 2 },
+  reportNowBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: 6,
+    borderRadius: BorderRadius.round,
+  },
+  reportNowText: { fontSize: FontSizes.xs, fontWeight: FontWeights.bold, color: "#fff" },
+
+  // ─── Social Card ──────────────────────────────────────────────────────────
+  socialCard: {
+    borderWidth: 1,
+    borderRadius: BorderRadius.lg,
+    padding: Spacing.md,
+    marginBottom: Spacing.sm,
+    gap: Spacing.xs,
+  },
+  socialCardHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    marginBottom: 4,
+  },
+  socialSourceDot: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  socialSourceLabel: { fontSize: 10, fontWeight: FontWeights.bold, letterSpacing: 0.5 },
+  critBadge: {
+    backgroundColor: "#EF444420",
+    borderRadius: 4,
+    paddingHorizontal: 5,
+    paddingVertical: 2,
+  },
+  critBadgeText: { fontSize: 9, fontWeight: FontWeights.bold, color: "#EF4444", letterSpacing: 0.5 },
+  socialTime: { fontSize: FontSizes.xs, marginLeft: "auto" },
+  socialText: { fontSize: FontSizes.sm, lineHeight: 20 },
+
+  // ─── Section title 2 ──────────────────────────────────────────────────────
+  sectionTitle2: {
+    fontSize: FontSizes.md,
+    fontWeight: FontWeights.bold,
+    marginTop: Spacing.lg,
+    marginBottom: Spacing.sm,
+  },
+
+  // ─── Stats Row ────────────────────────────────────────────────────────────
+  statsRow: {
+    flexDirection: "row",
+    gap: Spacing.sm,
+    marginBottom: Spacing.md,
+  },
+  statPill: {
+    flex: 1,
+    alignItems: "center",
+    padding: Spacing.md,
+    borderRadius: BorderRadius.lg,
+    borderWidth: 1,
+    gap: 4,
+  },
+  statPillVal: { fontSize: FontSizes.xl, fontWeight: FontWeights.heavy },
+  statPillLabel: { fontSize: FontSizes.xs },
 });
+

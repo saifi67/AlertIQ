@@ -1,565 +1,692 @@
 /**
- * Simulation Screen — Simulated execution of crisis response actions
+ * AlertIQ CIRO — Operator Simulation Screen
+ * Pre-built scenario simulation using real Weather + Maps APIs.
+ * NO Gemini required — uses static curated datasets + real-time API enrichment.
  */
 
-import React, { useState, useEffect } from 'react';
-import {
-  View,
-  Text,
-  StyleSheet,
-  ScrollView,
-  TouchableOpacity,
-  Platform,
-} from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
-import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useCrisisStore } from '@/store/crisisStore';
-import type { SimulationResult } from '@/services/agents/types';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { useTheme } from '@/hooks/useTheme';
 import {
   BorderRadius,
   FontSizes,
   FontWeights,
   Spacing,
-} from '@/constants/theme';
+} from "@/constants/theme";
+import { useTheme } from "@/hooks/useTheme";
+import { SIMULATION_SCENARIOS, type SimulationScenario } from "@/data/simulationData";
+import { orchestrator } from "@/services/agents/AgentOrchestrator";
+import { fetchGeocoding } from "@/services/api/googleMapsApi";
+import { getWeatherData } from "@/services/api/weatherApi";
+import { useAuthStore } from "@/store/authStore";
+import { useReportStore, ReportTicket } from "@/store/reportStore";
+import { useSignalStore } from "@/store/signalStore";
+import { Ionicons } from "@expo/vector-icons";
+import { useRouter } from "expo-router";
+import React, { useEffect, useRef, useState } from "react";
+import {
+  ActivityIndicator,
+  Animated,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 
-const SIMULATION_STEPS = [
-  {
-    id: 's1',
-    title: 'Traffic Rerouting',
-    description: 'Updating routes to avoid flooded G-10 area via F-8 and E-11',
-    duration: 2000,
-    result: '4 routes updated, estimated 35% congestion reduction',
-    icon: 'git-branch',
-    color: '#3B82F6',
-  },
-  {
-    id: 's2',
-    title: 'Emergency Dispatch',
-    description: 'Dispatching Rescue 1122 Unit 7 & Unit 12 to G-10 flooding zone',
-    duration: 1500,
-    result: 'Rescue 1122 Unit 7 ETA: 8min, Unit 12 ETA: 12min',
-    icon: 'medkit',
-    color: '#EF4444',
-  },
-  {
-    id: 's3',
-    title: 'Public Alert',
-    description: 'Sending emergency flood alert to users in affected area (3km radius)',
-    duration: 1800,
-    result: '15,247 users alerted (English + Urdu), 89% delivery rate',
-    icon: 'megaphone',
-    color: '#F59E0B',
-  },
-  {
-    id: 's4',
-    title: 'Resource Deployment',
-    description: 'Coordinating water pump deployment to low-lying areas of G-10',
-    duration: 2200,
-    result: '3 water pumps deployed, drainage capacity: 500L/min each',
-    icon: 'construct',
-    color: '#10B981',
-  },
-];
+type SimPhase =
+  | "idle"
+  | "fetching_weather"
+  | "geocoding"
+  | "injecting"
+  | "pipeline"
+  | "done";
 
-const MOCK_TICKETS = [
-  {
-    id: 'EMG-2024-4521',
-    type: 'Water Rescue',
-    priority: 1,
-    unit: 'Rescue 1122 Unit 7',
-    status: 'En Route',
-    eta: '8 min',
-    location: 'G-10/2, Street 14',
-  },
-  {
-    id: 'EMG-2024-4522',
-    type: 'Road Clearing',
-    priority: 2,
-    unit: 'Rescue 1122 Unit 12',
-    status: 'Dispatched',
-    eta: '12 min',
-    location: 'G-10 Markaz, Main Blvd',
-  },
-];
+interface SimLog {
+  id: string;
+  time: string;
+  icon: string;
+  color: string;
+  message: string;
+  detail?: string;
+}
 
-export default function SimulationScreen() {
+function formatTime(): string {
+  return new Date().toLocaleTimeString("en-US", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
+export default function SimulationRunScreen() {
   const { colors } = useTheme();
   const router = useRouter();
-  const { crisisId } = useLocalSearchParams();
+  const profile = useAuthStore((s) => s.profile);
+  const isOperator = profile?.role === "operator";
 
-  const activeCrises = useCrisisStore((state) => state.activeCrises);
-  const simulationResults = useCrisisStore((state) => state.simulationResults);
+  const [selectedScenario, setSelectedScenario] =
+    useState<SimulationScenario | null>(null);
+  const [phase, setPhase] = useState<SimPhase>("idle");
+  const [logs, setLogs] = useState<SimLog[]>([]);
+  const [weatherSummary, setWeatherSummary] = useState<string>("");
+  const [injectedCount, setInjectedCount] = useState(0);
+  const [mockedPins, setMockedPins] = useState<
+    Array<{ id: string; lat: number; lon: number; label: string; color: string }>
+  >([]);
 
-  const targetCrisis = activeCrises.find((c) => c.id === crisisId) || activeCrises[0];
-  const targetSimResult = targetCrisis ? simulationResults[targetCrisis.id] : null;
-
-  const [currentStep, setCurrentStep] = useState(-1);
-  const [completedSteps, setCompletedSteps] = useState<string[]>([]);
-  const [isRunning, setIsRunning] = useState(false);
-  const [showTickets, setShowTickets] = useState(false);
-
-  let displaySteps = SIMULATION_STEPS;
-  let displayTickets = MOCK_TICKETS;
-  let crisisTitle = targetCrisis ? targetCrisis.title : 'Urban Flooding — G-10 Sector';
-
-  if (targetCrisis && targetSimResult) {
-    displaySteps = targetSimResult.timeline.map((step, index) => {
-      const isTraffic = step.action.toLowerCase().includes('traffic') || step.detail.toLowerCase().includes('route') || step.detail.toLowerCase().includes('diversion');
-      const isRescue = step.action.toLowerCase().includes('rescue') || step.detail.toLowerCase().includes('dispatch') || step.detail.toLowerCase().includes('ambulance');
-      const isAlert = step.action.toLowerCase().includes('alert') || step.detail.toLowerCase().includes('sms') || step.detail.toLowerCase().includes('notify');
-      
-      return {
-        id: `s-${index}`,
-        title: step.action,
-        description: step.detail.substring(0, 80) + '...',
-        duration: 1500,
-        result: step.detail,
-        icon: isTraffic ? 'git-branch' : isRescue ? 'medkit' : isAlert ? 'megaphone' : 'construct',
-        color: isTraffic ? '#3B82F6' : isRescue ? '#EF4444' : isAlert ? '#F59E0B' : '#10B981',
-      };
-    });
-
-    displayTickets = [
-      {
-        id: `EMG-${targetCrisis.id.substring(0, 8).toUpperCase()}-01`,
-        type: targetCrisis.type === 'flood' ? 'Water Rescue' : targetCrisis.type === 'accident' ? 'Medical Assistance' : 'Resource Dispatch',
-        priority: targetCrisis.severity === 'critical' || targetCrisis.severity === 'extreme' ? 1 : 2,
-        unit: 'Rescue 1122 Team Alpha',
-        status: 'En Route',
-        eta: `${Math.round(targetSimResult.outcomeMetrics.responseTimeMinutes || 8)} min`,
-        location: targetCrisis.location.name || 'G-10 Sector, Islamabad',
-      }
-    ];
-  }
-
-  const startSimulation = () => {
-    setIsRunning(true);
-    setCurrentStep(0);
-    setCompletedSteps([]);
-    setShowTickets(false);
-  };
+  const scrollRef = useRef<ScrollView>(null);
+  const pulseAnim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
-    if (currentStep >= 0 && currentStep < displaySteps.length && isRunning) {
-      const step = displaySteps[currentStep];
-      const timer = setTimeout(() => {
-        setCompletedSteps((prev) => [...prev, step.id]);
-        if (currentStep < displaySteps.length - 1) {
-          setCurrentStep(currentStep + 1);
-        } else {
-          setIsRunning(false);
-          setShowTickets(true);
-        }
-      }, step.duration);
-      return () => clearTimeout(timer);
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulseAnim, {
+          toValue: 1,
+          duration: 800,
+          useNativeDriver: true,
+        }),
+        Animated.timing(pulseAnim, {
+          toValue: 0,
+          duration: 800,
+          useNativeDriver: true,
+        }),
+      ]),
+    );
+    if (phase !== "idle" && phase !== "done") loop.start();
+    else loop.stop();
+    return () => loop.stop();
+  }, [phase]);
+
+  const addLog = (log: Omit<SimLog, "id" | "time">) => {
+    setLogs((prev) => [
+      ...prev,
+      { ...log, id: `log-${Date.now()}-${Math.random()}`, time: formatTime() },
+    ]);
+    setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 100);
+  };
+
+  const runSimulation = async (scenario: SimulationScenario) => {
+    setPhase("fetching_weather");
+    setLogs([]);
+    setInjectedCount(0);
+    setMockedPins([]);
+
+    addLog({
+      icon: "play-circle",
+      color: colors.primary,
+      message: `Starting simulation: ${scenario.name}`,
+      detail: `${scenario.posts.length} posts + ${scenario.emergencyCalls.length} emergency calls`,
+    });
+
+    // ── Step 1: Fetch real weather ──────────────────────────────────
+    addLog({
+      icon: "cloud",
+      color: "#06B6D4",
+      message: "Fetching real-time weather from OpenWeatherMap API...",
+      detail: `Location: ${scenario.posts[0].location.name}`,
+    });
+
+    const centerPost = scenario.posts[0];
+    let weatherSignal = "";
+    try {
+      const weather = await getWeatherData("normal", {
+        latitude: centerPost.location.latitude,
+        longitude: centerPost.location.longitude,
+        name: centerPost.location.name,
+      });
+
+      if (weather) {
+        weatherSignal = `${weather.temperature}°C, ${weather.condition}, Wind: ${weather.windSpeed}km/h, Humidity: ${weather.humidity}%`;
+        setWeatherSummary(weatherSignal);
+        addLog({
+          icon: "checkmark-circle",
+          color: "#10B981",
+          message: "✓ Weather data fetched successfully",
+          detail: weatherSignal,
+        });
+      } else {
+        addLog({
+          icon: "warning",
+          color: "#F59E0B",
+          message: "Weather API unavailable — using scenario conditions",
+        });
+      }
+    } catch (e) {
+      addLog({
+        icon: "warning",
+        color: "#F59E0B",
+        message: "Weather API error — using scenario defaults",
+      });
     }
-  }, [currentStep, isRunning, displaySteps]);
 
-  const allComplete = completedSteps.length === displaySteps.length;
+    // ── Step 2: Geocode locations ───────────────────────────────────
+    setPhase("geocoding");
+    addLog({
+      icon: "map",
+      color: "#8B5CF6",
+      message: "Geocoding incident locations via Google Maps API...",
+    });
 
-  return (
-    <SafeAreaView style={{ flex: 1 }} edges={['bottom', 'left', 'right']}>
-      <ScrollView
+    const geocodedPins: typeof mockedPins = [];
+    for (const post of scenario.posts.slice(0, 5)) {
+      try {
+        const geo = await fetchGeocoding(post.location.name);
+        if (geo) {
+          geocodedPins.push({
+            id: post.id,
+            lat: geo.latitude,
+            lon: geo.longitude,
+            label: post.location.name,
+            color: post.groundTruth === "valid" ? "#EF4444" : "#6B7280",
+          });
+          addLog({
+            icon: "location",
+            color: post.groundTruth === "valid" ? "#EF4444" : "#6B7280",
+            message: `📍 ${post.groundTruth === "valid" ? "Real" : "Noise"} signal geocoded`,
+            detail: `${post.location.name} → (${geo.latitude.toFixed(4)}, ${geo.longitude.toFixed(4)})`,
+          });
+        }
+      } catch (e) {
+        // Use embedded coordinates as fallback
+        geocodedPins.push({
+          id: post.id,
+          lat: post.location.latitude,
+          lon: post.location.longitude,
+          label: post.location.name,
+          color: post.groundTruth === "valid" ? "#EF4444" : "#6B7280",
+        });
+      }
+      await new Promise((r) => setTimeout(r, 300));
+    }
+
+    setMockedPins(geocodedPins);
+
+    // ── Step 3: Inject signals into stores ─────────────────────────
+    setPhase("injecting");
+    addLog({
+      icon: "server",
+      color: colors.primary,
+      message: "Injecting signals into the signal store...",
+    });
+
+    // Convert posts to RawSignals and inject
+    const rawSignals = [
+      ...scenario.posts.map((post) => ({
+        id: post.id,
+        source: post.source as any,
+        content: post.content,
+        timestamp: new Date(post.timestamp).toISOString(),
+        metadata: {
+          ground_truth_label: post.groundTruth,
+          fake_rationale: post.fakeRationale || null,
+          isMocked: true,
+          author: post.author,
+        },
+        location: {
+          latitude: post.location.latitude,
+          longitude: post.location.longitude,
+          name: post.location.name,
+        },
+      })),
+      // Add weather as a signal
+      ...(weatherSignal
+        ? [
+            {
+              id: `weather-${Date.now()}`,
+              source: "weather" as any,
+              content: `Real-time weather at ${centerPost.location.name}: ${weatherSignal}`,
+              timestamp: new Date().toISOString(),
+              metadata: { isMocked: false },
+              location: {
+                latitude: centerPost.location.latitude,
+                longitude: centerPost.location.longitude,
+                name: centerPost.location.name,
+              },
+            },
+          ]
+        : []),
+    ];
+
+    // Inject emergency calls as reports
+    for (const call of scenario.emergencyCalls) {
+      const ticket: ReportTicket = {
+        id: call.id,
+        description: call.description,
+        category: call.crisisType,
+        severity: call.priority === 1 ? "critical" : call.priority === 2 ? "high" : "medium",
+        location: call.location.name,
+        coordinates: {
+          latitude: call.location.latitude,
+          longitude: call.location.longitude,
+        },
+        status: "verifying",
+        verificationStage: "submitted",
+        evidence: [],
+        timestamp: call.timestamp,
+        isMocked: true,
+        authorId: "system",
+        authorName: call.unit,
+        authorEmail: "dispatch@rescue1122.gov.pk",
+        votes: { upvotes: 0, downvotes: 0, unsure: 0, userVotes: {} },
+      };
+      useReportStore.getState().addReport(ticket);
+
+      addLog({
+        icon: "medkit",
+        color: "#EF4444",
+        message: `🚨 Emergency ticket: ${call.callSign}`,
+        detail: `${call.unit} → ${call.location.name} (ETA: ${call.eta}min)`,
+      });
+    }
+
+    setInjectedCount(rawSignals.length);
+
+    addLog({
+      icon: "checkmark-circle",
+      color: "#10B981",
+      message: `✓ ${rawSignals.length} signals ready for pipeline`,
+      detail: `Valid: ${scenario.posts.filter((p) => p.groundTruth === "valid").length} | Noise: ${scenario.posts.filter((p) => p.groundTruth === "fake").length}`,
+    });
+
+    // ── Step 4: Run agent pipeline ─────────────────────────────────
+    setPhase("pipeline");
+    addLog({
+      icon: "hardware-chip",
+      color: colors.primary,
+      message: "🤖 Starting CIRO Multi-Agent Pipeline...",
+      detail: "Signal Ingestion → Crisis Detection → Action Planning → Simulation",
+    });
+
+    await new Promise((r) => setTimeout(r, 500));
+
+    try {
+      await orchestrator.runFullPipeline(rawSignals);
+      addLog({
+        icon: "checkmark-done-circle",
+        color: "#10B981",
+        message: "✓ Pipeline completed successfully",
+        detail: "All agents executed. Crisis events detected and action plans generated.",
+      });
+    } catch (e: any) {
+      addLog({
+        icon: "close-circle",
+        color: "#EF4444",
+        message: "Pipeline error — partial results available",
+        detail: e?.message || "Unknown error",
+      });
+    }
+
+    setPhase("done");
+    addLog({
+      icon: "flag",
+      color: "#10B981",
+      message: "✅ Simulation complete! Check Crisis Map for results.",
+    });
+  };
+
+  // ─── Scenario Selection ───────────────────────────────────────────────────
+  if (phase === "idle" && !selectedScenario) {
+    return (
+      <SafeAreaView
         style={[styles.container, { backgroundColor: colors.background }]}
-        showsVerticalScrollIndicator={false}
+        edges={["top", "left", "right"]}
       >
-        {/* Header */}
-        <View style={[styles.headerCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-          <View style={styles.headerRow}>
-            <View style={[styles.headerIcon, { backgroundColor: '#8B5CF620' }]}>
-              <Ionicons name="play-circle" size={28} color="#8B5CF6" />
-            </View>
-            <View style={styles.headerInfo}>
-              <Text style={[styles.headerTitle, { color: colors.textPrimary }]}>
-                Response Simulation
-              </Text>
-              <Text style={[styles.headerSubtitle, { color: colors.textSecondary }]}>
-                {crisisTitle}
-              </Text>
-            </View>
+        <View style={[styles.header, { borderBottomColor: colors.border }]}>
+          <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
+            <Ionicons name="arrow-back" size={22} color={colors.textPrimary} />
+          </TouchableOpacity>
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.headerTitle, { color: colors.textPrimary }]}>
+              Crisis Simulation
+            </Text>
+            <Text style={[styles.headerSub, { color: colors.textSecondary }]}>
+              Real APIs • Pre-built Scenarios
+            </Text>
           </View>
-          <Text style={[styles.headerDesc, { color: colors.textMuted }]}>
-            Simulating coordinated crisis response actions. All dispatches and alerts are simulated — no real services are contacted.
-          </Text>
+          <View style={[styles.operatorBadge, { backgroundColor: "#10B98118", borderColor: "#10B98140" }]}>
+            <Ionicons name="shield-checkmark" size={12} color="#10B981" />
+            <Text style={styles.operatorBadgeText}>OPERATOR</Text>
+          </View>
         </View>
 
-        {/* Start Button */}
-        {currentStep === -1 && (
-          <TouchableOpacity
-            style={[styles.startButton, { backgroundColor: colors.primary }]}
-            onPress={startSimulation}
-          >
-            <Ionicons name="play" size={24} color="#fff" />
-            <Text style={styles.startButtonText}>Start Simulation</Text>
-          </TouchableOpacity>
-        )}
+        <ScrollView contentContainerStyle={{ padding: Spacing.lg }}>
+          <View style={[styles.infoCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+            <Ionicons name="information-circle" size={20} color={colors.primary} />
+            <Text style={[styles.infoText, { color: colors.textSecondary }]}>
+              Select a pre-built scenario. The system will fetch real weather data, geocode locations via Google Maps, then run the full CIRO multi-agent pipeline.
+            </Text>
+          </View>
 
-        {/* Progress */}
-        {currentStep >= 0 && (
-          <View style={[styles.progressBar, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-            <View style={styles.progressInfo}>
-              <Text style={[styles.progressLabel, { color: colors.textSecondary }]}>
-                {allComplete ? 'SIMULATION COMPLETE' : 'SIMULATING...'}
-              </Text>
-              <Text style={[styles.progressCount, { color: colors.textPrimary }]}>
-                {completedSteps.length}/{displaySteps.length} steps
-              </Text>
-            </View>
-            <View style={[styles.progressTrack, { backgroundColor: colors.surfaceElevated }]}>
+          <Text style={[styles.sectionLabel, { color: colors.textSecondary }]}>
+            CHOOSE SCENARIO
+          </Text>
+
+          {SIMULATION_SCENARIOS.map((scenario) => (
+            <TouchableOpacity
+              key={scenario.id}
+              style={[
+                styles.scenarioCard,
+                {
+                  backgroundColor: colors.surface,
+                  borderColor: scenario.color + "40",
+                },
+              ]}
+              onPress={() => {
+                setSelectedScenario(scenario);
+                runSimulation(scenario);
+              }}
+            >
               <View
                 style={[
-                  styles.progressFill,
-                  {
-                    backgroundColor: allComplete ? '#10B981' : colors.primary,
-                    width: `${displaySteps.length > 0 ? (completedSteps.length / displaySteps.length) * 100 : 0}%`,
-                  },
+                  styles.scenarioIconWrap,
+                  { backgroundColor: scenario.color + "20" },
                 ]}
-              />
-            </View>
-          </View>
-        )}
-
-        {/* Simulation Steps */}
-        {currentStep >= 0 && (
-          <View style={styles.stepsContainer}>
-            {displaySteps.map((step, index) => {
-              const isCompleted = completedSteps.includes(step.id);
-              const isCurrent = currentStep === index && !isCompleted;
-              const isPending = index > currentStep;
-
-              return (
-                <View
-                  key={step.id}
-                  style={[
-                    styles.stepCard,
-                    {
-                      backgroundColor: colors.surface,
-                      borderColor: isCurrent ? step.color : colors.border,
-                      borderWidth: isCurrent ? 1.5 : 1,
-                      opacity: isPending ? 0.5 : 1,
-                    },
-                  ]}
-                >
-                  <View style={styles.stepHeader}>
-                    <View style={[styles.stepIcon, { backgroundColor: step.color + '20' }]}>
-                      {isCompleted ? (
-                        <Ionicons name="checkmark-circle" size={22} color="#10B981" />
-                      ) : isCurrent ? (
-                        <Ionicons name="sync" size={22} color={step.color} />
-                      ) : (
-                        <Ionicons name={step.icon as any} size={22} color={step.color} />
-                      )}
-                    </View>
-                    <View style={styles.stepInfo}>
-                      <Text style={[styles.stepTitle, { color: colors.textPrimary }]}>
-                        {step.title}
-                      </Text>
-                      <Text style={[styles.stepDesc, { color: colors.textSecondary }]}>
-                        {step.description}
-                      </Text>
-                    </View>
-                    {isCurrent && (
-                      <View style={[styles.runningBadge, { backgroundColor: step.color + '20' }]}>
-                        <Text style={[styles.runningText, { color: step.color }]}>RUNNING</Text>
-                      </View>
-                    )}
-                  </View>
-                  {isCompleted && (
-                    <View style={[styles.resultBox, { backgroundColor: colors.surfaceElevated }]}>
-                      <Ionicons name="checkmark" size={14} color="#10B981" />
-                      <Text style={[styles.resultText, { color: '#10B981' }]}>{step.result}</Text>
-                    </View>
-                  )}
-                </View>
-              );
-            })}
-          </View>
-        )}
-
-        {/* Emergency Tickets */}
-        {showTickets && (
-          <View style={styles.ticketsSection}>
-            <Text style={[styles.ticketsSectionTitle, { color: colors.textSecondary }]}>
-              GENERATED EMERGENCY TICKETS
-            </Text>
-            {displayTickets.map((ticket) => (
-              <View
-                key={ticket.id}
-                style={[styles.ticketCard, { backgroundColor: colors.surface, borderColor: colors.border }]}
               >
-                <View style={ticket.id ? styles.ticketHeader : undefined}>
-                  <Text style={[styles.ticketId, { color: colors.primary }]}>{ticket.id}</Text>
-                  <View style={[styles.priorityBadge, {
-                    backgroundColor: ticket.priority === 1 ? '#EF444420' : '#F59E0B20',
-                  }]}>
-                    <Text style={[styles.priorityText, {
-                      color: ticket.priority === 1 ? '#EF4444' : '#F59E0B',
-                    }]}>
-                      P{ticket.priority}
+                <Ionicons
+                  name={scenario.icon as any}
+                  size={32}
+                  color={scenario.color}
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.scenarioName, { color: colors.textPrimary }]}>
+                  {scenario.name}
+                </Text>
+                <Text style={[styles.scenarioDesc, { color: colors.textSecondary }]}>
+                  {scenario.description}
+                </Text>
+                <View style={styles.scenarioMeta}>
+                  <View style={[styles.metaBadge, { backgroundColor: colors.surfaceElevated }]}>
+                    <Ionicons name="chatbubbles" size={10} color={colors.textMuted} />
+                    <Text style={[styles.metaText, { color: colors.textMuted }]}>
+                      {scenario.posts.length} signals
+                    </Text>
+                  </View>
+                  <View style={[styles.metaBadge, { backgroundColor: "#EF444418" }]}>
+                    <Ionicons name="medkit" size={10} color="#EF4444" />
+                    <Text style={[styles.metaText, { color: "#EF4444" }]}>
+                      {scenario.emergencyCalls.length} dispatch
+                    </Text>
+                  </View>
+                  <View style={[styles.metaBadge, { backgroundColor: "#6B728018" }]}>
+                    <Ionicons name="warning" size={10} color="#6B7280" />
+                    <Text style={[styles.metaText, { color: "#6B7280" }]}>
+                      {scenario.posts.filter((p) => p.groundTruth === "fake").length} noise signals
                     </Text>
                   </View>
                 </View>
-                <View style={ticket.id ? styles.ticketBody : undefined}>
-                  <TicketRow label="Type" value={ticket.type} colors={colors} />
-                  <TicketRow label="Unit" value={ticket.unit} colors={colors} />
-                  <TicketRow label="Status" value={ticket.status} colors={colors} valueColor="#10B981" />
-                  <TicketRow label="ETA" value={ticket.eta} colors={colors} />
-                  <TicketRow label="Location" value={ticket.location} colors={colors} />
-                </View>
-                <View style={[styles.ticketFooter, { borderTopColor: colors.border }]}>
-                  <Ionicons name="time" size={12} color={colors.textMuted} />
-                  <Text style={[styles.ticketTime, { color: colors.textMuted }]}>
-                    Created {new Date().toLocaleTimeString()} • SIMULATED
-                  </Text>
-                </View>
               </View>
-            ))}
-          </View>
-        )}
+              <Ionicons name="chevron-forward" size={20} color={colors.textMuted} />
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+      </SafeAreaView>
+    );
+  }
 
-        {/* Restart */}
-        {allComplete && (
+  // ─── Running / Done Screen ────────────────────────────────────────────────
+  const phaseLabel: Record<SimPhase, string> = {
+    idle: "Ready",
+    fetching_weather: "Fetching Weather...",
+    geocoding: "Geocoding Locations...",
+    injecting: "Injecting Signals...",
+    pipeline: "Running Agent Pipeline...",
+    done: "Simulation Complete",
+  };
+
+  return (
+    <SafeAreaView
+      style={[styles.container, { backgroundColor: colors.background }]}
+      edges={["top", "left", "right"]}
+    >
+      {/* Header */}
+      <View style={[styles.header, { borderBottomColor: colors.border }]}>
+        <TouchableOpacity
+          onPress={() => {
+            setSelectedScenario(null);
+            setPhase("idle");
+          }}
+          style={styles.backBtn}
+        >
+          <Ionicons name="arrow-back" size={22} color={colors.textPrimary} />
+        </TouchableOpacity>
+        <View style={{ flex: 1 }}>
+          <Text style={[styles.headerTitle, { color: colors.textPrimary }]}>
+            {selectedScenario?.name || "Simulation"}
+          </Text>
+          <View style={styles.phaseRow}>
+            {phase !== "done" && (
+              <ActivityIndicator size={12} color={colors.primary} style={{ marginRight: 4 }} />
+            )}
+            <Text style={[styles.headerSub, { color: phase === "done" ? "#10B981" : colors.primary }]}>
+              {phaseLabel[phase]}
+            </Text>
+          </View>
+        </View>
+        {phase === "done" && (
           <TouchableOpacity
-            style={[styles.restartButton, { borderColor: colors.border }]}
-            onPress={startSimulation}
+            style={[styles.mapBtn, { backgroundColor: colors.primary }]}
+            onPress={() => router.push("/(tabs)/map" as any)}
           >
-            <Ionicons name="refresh" size={20} color={colors.primary} />
-            <Text style={[styles.restartText, { color: colors.primary }]}>Re-run Simulation</Text>
+            <Ionicons name="map" size={14} color="#fff" />
+            <Text style={styles.mapBtnText}>View Map</Text>
           </TouchableOpacity>
         )}
+      </View>
 
-        <View style={{ height: 40 }} />
+      {/* Stats Row */}
+      <View style={[styles.statsBar, { backgroundColor: colors.surface, borderBottomColor: colors.border }]}>
+        <View style={styles.statItem}>
+          <Text style={[styles.statVal, { color: colors.primary }]}>{injectedCount}</Text>
+          <Text style={[styles.statLabel, { color: colors.textMuted }]}>Signals</Text>
+        </View>
+        <View style={[styles.statDivider, { backgroundColor: colors.border }]} />
+        <View style={styles.statItem}>
+          <Text style={[styles.statVal, { color: "#10B981" }]}>{mockedPins.filter((p) => p.color === "#EF4444").length}</Text>
+          <Text style={[styles.statLabel, { color: colors.textMuted }]}>Valid</Text>
+        </View>
+        <View style={[styles.statDivider, { backgroundColor: colors.border }]} />
+        <View style={styles.statItem}>
+          <Text style={[styles.statVal, { color: "#6B7280" }]}>{mockedPins.filter((p) => p.color === "#6B7280").length}</Text>
+          <Text style={[styles.statLabel, { color: colors.textMuted }]}>Noise</Text>
+        </View>
+        <View style={[styles.statDivider, { backgroundColor: colors.border }]} />
+        <View style={styles.statItem}>
+          <Text style={[styles.statVal, { color: "#EF4444" }]}>{selectedScenario?.emergencyCalls.length || 0}</Text>
+          <Text style={[styles.statLabel, { color: colors.textMuted }]}>Dispatch</Text>
+        </View>
+      </View>
+
+      {/* Log Feed */}
+      <ScrollView
+        ref={scrollRef}
+        style={{ flex: 1 }}
+        contentContainerStyle={{ padding: Spacing.md, paddingBottom: 80 }}
+        showsVerticalScrollIndicator={false}
+      >
+        {logs.map((log) => (
+          <View key={log.id} style={styles.logRow}>
+            <View style={[styles.logIconWrap, { backgroundColor: log.color + "20" }]}>
+              <Ionicons name={log.icon as any} size={14} color={log.color} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <View style={styles.logTop}>
+                <Text style={[styles.logMsg, { color: colors.textPrimary }]}>
+                  {log.message}
+                </Text>
+                <Text style={[styles.logTime, { color: colors.textMuted }]}>
+                  {log.time}
+                </Text>
+              </View>
+              {log.detail && (
+                <Text style={[styles.logDetail, { color: colors.textSecondary }]}>
+                  {log.detail}
+                </Text>
+              )}
+            </View>
+          </View>
+        ))}
+
+        {phase !== "idle" && phase !== "done" && (
+          <View style={styles.typingRow}>
+            <ActivityIndicator size={12} color={colors.primary} />
+            <Text style={[styles.typingText, { color: colors.textMuted }]}>
+              Processing...
+            </Text>
+          </View>
+        )}
       </ScrollView>
-    </SafeAreaView>
-  );
-}
 
-function TicketRow({ label, value, colors, valueColor }: {
-  label: string; value: string; colors: any; valueColor?: string;
-}) {
-  return (
-    <View style={styles.ticketRow}>
-      <Text style={[styles.ticketLabel, { color: colors.textMuted }]}>{label}</Text>
-      <Text style={[styles.ticketValue, { color: valueColor || colors.textPrimary }]}>{value}</Text>
-    </View>
+      {/* Done CTA */}
+      {phase === "done" && (
+        <View style={[styles.doneBanner, { backgroundColor: "#10B98115", borderTopColor: "#10B98140" }]}>
+          <Ionicons name="checkmark-done-circle" size={20} color="#10B981" />
+          <Text style={[styles.doneText, { color: "#10B981" }]}>
+            All agents completed. {injectedCount} signals processed.
+          </Text>
+          <TouchableOpacity
+            style={[styles.doneBtn, { backgroundColor: colors.primary }]}
+            onPress={() => router.push("/(tabs)/map" as any)}
+          >
+            <Text style={styles.doneBtnText}>Crisis Map →</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  headerCard: {
-    margin: Spacing.lg,
-    padding: Spacing.xl,
-    borderRadius: BorderRadius.xl,
-    borderWidth: 1,
-    gap: Spacing.md,
-  },
-  headerRow: {
-    flexDirection: 'row',
-    gap: Spacing.md,
-    alignItems: 'center',
-  },
-  headerIcon: {
-    width: 48,
-    height: 48,
-    borderRadius: BorderRadius.lg,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  headerInfo: { flex: 1 },
-  headerTitle: {
-    fontSize: FontSizes.xxl,
-    fontWeight: FontWeights.heavy,
-  },
-  headerSubtitle: {
-    fontSize: FontSizes.md,
-    marginTop: 2,
-  },
-  headerDesc: {
-    fontSize: FontSizes.sm,
-    lineHeight: 20,
-  },
-  // Start Button
-  startButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginHorizontal: Spacing.lg,
-    padding: Spacing.xl,
-    borderRadius: BorderRadius.lg,
+  header: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: Spacing.lg,
+    paddingVertical: Spacing.md,
+    borderBottomWidth: 1,
     gap: Spacing.sm,
   },
-  startButtonText: {
-    color: '#fff',
-    fontSize: FontSizes.xl,
-    fontWeight: FontWeights.bold,
-  },
-  // Progress
-  progressBar: {
-    marginHorizontal: Spacing.lg,
-    marginBottom: Spacing.lg,
-    padding: Spacing.lg,
-    borderRadius: BorderRadius.lg,
+  backBtn: { padding: 4 },
+  headerTitle: { fontSize: FontSizes.lg, fontWeight: FontWeights.bold },
+  headerSub: { fontSize: FontSizes.xs, marginTop: 2 },
+  phaseRow: { flexDirection: "row", alignItems: "center", marginTop: 2 },
+  operatorBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: BorderRadius.round,
     borderWidth: 1,
-    gap: Spacing.sm,
   },
-  progressInfo: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-  },
-  progressLabel: {
-    fontSize: FontSizes.xs,
+  operatorBadgeText: {
+    fontSize: 9,
     fontWeight: FontWeights.bold,
+    color: "#10B981",
     letterSpacing: 1,
   },
-  progressCount: {
-    fontSize: FontSizes.sm,
-    fontWeight: FontWeights.semibold,
-    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
-  },
-  progressTrack: {
-    height: 6,
-    borderRadius: 3,
-    overflow: 'hidden',
-  },
-  progressFill: {
-    height: '100%',
-    borderRadius: 3,
-  },
-  // Steps
-  stepsContainer: {
-    paddingHorizontal: Spacing.lg,
-    gap: Spacing.md,
-  },
-  stepCard: {
-    padding: Spacing.lg,
-    borderRadius: BorderRadius.lg,
-    borderWidth: 1,
-    gap: Spacing.md,
-  },
-  stepHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: Spacing.md,
-  },
-  stepIcon: {
-    width: 40,
-    height: 40,
-    borderRadius: BorderRadius.md,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  stepInfo: { flex: 1 },
-  stepTitle: {
-    fontSize: FontSizes.lg,
-    fontWeight: FontWeights.semibold,
-  },
-  stepDesc: {
-    fontSize: FontSizes.sm,
-    marginTop: 2,
-  },
-  runningBadge: {
-    paddingHorizontal: Spacing.sm,
-    paddingVertical: 2,
+  mapBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
     borderRadius: BorderRadius.round,
   },
-  runningText: {
-    fontSize: FontSizes.xs,
-    fontWeight: FontWeights.bold,
-    letterSpacing: 0.5,
+  mapBtnText: { fontSize: FontSizes.xs, fontWeight: FontWeights.bold, color: "#fff" },
+
+  // Stats bar
+  statsBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingVertical: Spacing.sm,
+    paddingHorizontal: Spacing.lg,
+    borderBottomWidth: 1,
   },
-  resultBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
+  statItem: { flex: 1, alignItems: "center" },
+  statVal: { fontSize: FontSizes.lg, fontWeight: FontWeights.heavy },
+  statLabel: { fontSize: 10, marginTop: 1 },
+  statDivider: { width: 1, height: 30 },
+
+  // Scenario selection
+  infoCard: {
+    flexDirection: "row",
+    alignItems: "flex-start",
     gap: Spacing.sm,
     padding: Spacing.md,
-    borderRadius: BorderRadius.sm,
-  },
-  resultText: {
-    fontSize: FontSizes.sm,
-    fontWeight: FontWeights.medium,
-    flex: 1,
-  },
-  // Tickets
-  ticketsSection: {
-    paddingHorizontal: Spacing.lg,
-    marginTop: Spacing.xxl,
-    gap: Spacing.md,
-  },
-  ticketsSectionTitle: {
-    fontSize: FontSizes.xs,
-    fontWeight: FontWeights.bold,
-    letterSpacing: 1,
-  },
-  ticketCard: {
     borderRadius: BorderRadius.lg,
     borderWidth: 1,
-    overflow: 'hidden',
+    marginBottom: Spacing.lg,
   },
-  ticketHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    padding: Spacing.lg,
-    paddingBottom: Spacing.sm,
-  },
-  ticketId: {
-    fontSize: FontSizes.lg,
+  infoText: { flex: 1, fontSize: FontSizes.sm, lineHeight: 20 },
+  sectionLabel: {
+    fontSize: 10,
     fontWeight: FontWeights.bold,
-    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+    letterSpacing: 1.2,
+    marginBottom: Spacing.sm,
   },
-  priorityBadge: {
-    paddingHorizontal: Spacing.sm,
-    paddingVertical: 2,
+  scenarioCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    padding: Spacing.md,
+    borderRadius: BorderRadius.xl,
+    borderWidth: 1.5,
+    marginBottom: Spacing.md,
+    gap: Spacing.md,
+  },
+  scenarioIconWrap: {
+    width: 60,
+    height: 60,
+    borderRadius: 30,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  scenarioName: { fontSize: FontSizes.md, fontWeight: FontWeights.bold },
+  scenarioDesc: { fontSize: FontSizes.sm, marginTop: 2, lineHeight: 18 },
+  scenarioMeta: { flexDirection: "row", gap: 6, marginTop: 6, flexWrap: "wrap" },
+  metaBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    paddingHorizontal: 6,
+    paddingVertical: 3,
     borderRadius: BorderRadius.round,
   },
-  priorityText: {
-    fontSize: FontSizes.xs,
-    fontWeight: FontWeights.bold,
-  },
-  ticketBody: {
-    paddingHorizontal: Spacing.lg,
+  metaText: { fontSize: 10, fontWeight: FontWeights.medium },
+
+  // Log feed
+  logRow: {
+    flexDirection: "row",
+    alignItems: "flex-start",
     gap: Spacing.sm,
-    paddingBottom: Spacing.md,
+    marginBottom: Spacing.sm,
   },
-  ticketRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
+  logIconWrap: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    alignItems: "center",
+    justifyContent: "center",
   },
-  ticketLabel: {
-    fontSize: FontSizes.sm,
-  },
-  ticketValue: {
-    fontSize: FontSizes.sm,
-    fontWeight: FontWeights.medium,
-  },
-  ticketFooter: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
+  logTop: { flexDirection: "row", justifyContent: "space-between", flex: 1 },
+  logMsg: { fontSize: FontSizes.sm, fontWeight: FontWeights.medium, flex: 1 },
+  logTime: { fontSize: FontSizes.xs, marginLeft: 4 },
+  logDetail: { fontSize: FontSizes.xs, lineHeight: 16, marginTop: 2 },
+  typingRow: { flexDirection: "row", alignItems: "center", gap: 8, padding: Spacing.sm },
+  typingText: { fontSize: FontSizes.xs },
+
+  // Done banner
+  doneBanner: {
+    flexDirection: "row",
+    alignItems: "center",
     padding: Spacing.md,
     borderTopWidth: 1,
-  },
-  ticketTime: {
-    fontSize: FontSizes.xs,
-    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
-  },
-  // Restart
-  restartButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginHorizontal: Spacing.lg,
-    marginTop: Spacing.xl,
-    padding: Spacing.lg,
-    borderRadius: BorderRadius.lg,
-    borderWidth: 1,
     gap: Spacing.sm,
   },
-  restartText: {
-    fontSize: FontSizes.lg,
-    fontWeight: FontWeights.semibold,
+  doneText: { flex: 1, fontSize: FontSizes.sm, fontWeight: FontWeights.medium },
+  doneBtn: {
+    paddingHorizontal: Spacing.md,
+    paddingVertical: 6,
+    borderRadius: BorderRadius.round,
   },
+  doneBtnText: { fontSize: FontSizes.xs, fontWeight: FontWeights.bold, color: "#fff" },
 });
