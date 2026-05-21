@@ -49,6 +49,11 @@ export interface ProcessedSignal {
   keywords: string[];
   entities: string[];
   isRelevant: boolean;
+  metadata?: {
+    ground_truth_label?: 'valid' | 'fake';
+    fake_rationale?: string | null;
+    [key: string]: unknown;
+  };
 }
 
 // ─── Crisis Event ─────────────────────────────────────────────────
@@ -69,8 +74,9 @@ export interface CrisisEvent {
   signalCount: number;
   startTime: string;
   lastUpdated: string;
-  status: 'detected' | 'confirmed' | 'active' | 'escalating' | 'de_escalating' | 'resolved';
-  explanation: string; // AI reasoning for detection
+  status: 'detected' | 'confirmed' | 'active' | 'escalating' | 'de_escalating' | 'resolved' | 'fake';
+  explanation: string; // AI reasoning for detection or fake identification
+  fakeRationale?: string;
   relatedCrises?: string[]; // IDs of related crises
   tags: string[];
 }

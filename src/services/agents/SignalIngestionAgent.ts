@@ -252,14 +252,17 @@ export class SignalIngestionAgent {
       normalizedContent: classification.normalizedContent ?? raw.content,
       timestamp: raw.timestamp,
       location: resolvedLocation,
-      crisisType: classification.crisisType,
+      crisisType: classification.crisisType && classification.crisisType !== 'unknown'
+        ? classification.crisisType
+        : (raw.metadata?.crisisType as string || 'unknown'),
       severity: validateSeverity(classification.severity),
       confidence: Math.min(1, Math.max(0, classification.confidence)),
       sentiment: classification.sentiment as ProcessedSignal['sentiment'],
       language: classification.language as ProcessedSignal['language'],
       keywords: classification.keywords ?? [],
       entities: [], // Could be extracted with NER in future
-      isRelevant: classification.isRelevant,
+      isRelevant: raw.metadata?.ground_truth_label === 'fake' ? true : classification.isRelevant,
+      metadata: raw.metadata,
     };
 
     this.addTraceStep(

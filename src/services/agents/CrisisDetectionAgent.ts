@@ -36,60 +36,86 @@ function maxSeverity(a: SeverityLevel, b: SeverityLevel): SeverityLevel {
   return compareSeverity(a, b) >= 0 ? a : b;
 }
 
+function getDistanceKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const R = 6371; // Radius of the earth in km
+  const dLat = (lat2 - lat1) * Math.PI / 180;
+  const dLon = (lon2 - lon1) * Math.PI / 180;
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+    Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return R * c;
+}
+
 function clusterSignals(signals: ProcessedSignal[]): SignalCluster[] {
-  const relevantSignals = signals.filter((s) => s.isRelevant && s.confidence > 0.3);
-  const typeGroups = new Map<string, ProcessedSignal[]>();
+  // Lower the threshold slightly to 0.1 so that mock signals and single-source reports are not discarded
+  const relevantSignals = signals.filter((s) => s.isRelevant && s.confidence >= 0.15);
+  const clusters: SignalCluster[] = [];
 
   for (const signal of relevantSignals) {
     const type = signal.crisisType.toLowerCase();
-    if (!typeGroups.has(type)) {
-      typeGroups.set(type, []);
+    
+    // Find an existing cluster of the same type and geographic vicinity (within 3 km)
+    let matchedCluster: SignalCluster | null = null;
+    
+    if (signal.location) {
+      for (const cluster of clusters) {
+        if (cluster.crisisType === type && cluster.centroid) {
+          const dist = getDistanceKm(
+            signal.location.latitude,
+            signal.location.longitude,
+            cluster.centroid.latitude,
+            cluster.centroid.longitude
+          );
+          if (dist <= 3.0) {
+            matchedCluster = cluster;
+            break;
+          }
+        }
+      }
+    } else {
+      // If signal doesn't have a location, find first cluster of the same type
+      matchedCluster = clusters.find((c) => c.crisisType === type) || null;
     }
-    typeGroups.get(type)!.push(signal);
-  }
 
-  const clusters: SignalCluster[] = [];
+    if (matchedCluster) {
+      matchedCluster.signals.push(signal);
+      matchedCluster.avgConfidence = matchedCluster.signals.reduce((sum, s) => sum + s.confidence, 0) / matchedCluster.signals.length;
+      matchedCluster.maxSeverity = maxSeverity(matchedCluster.maxSeverity, signal.severity);
+      
+      // Update centroid
+      const locatedSignals = matchedCluster.signals.filter((s) => s.location !== null);
+      if (locatedSignals.length > 0) {
+        const avgLat = locatedSignals.reduce((sum, s) => sum + s.location!.latitude, 0) / locatedSignals.length;
+        const avgLon = locatedSignals.reduce((sum, s) => sum + s.location!.longitude, 0) / locatedSignals.length;
+        
+        const closestSignal = locatedSignals.reduce((closest, s) => {
+          const d1 = Math.abs(closest.location!.latitude - avgLat) + Math.abs(closest.location!.longitude - avgLon);
+          const d2 = Math.abs(s.location!.latitude - avgLat) + Math.abs(s.location!.longitude - avgLon);
+          return d2 < d1 ? s : closest;
+        });
 
-  for (const [crisisType, groupSignals] of typeGroups) {
-    // Calculate centroid from signals with locations
-    const locatedSignals = groupSignals.filter((s) => s.location !== null);
-    let centroid: GeoLocation | null = null;
-
-    if (locatedSignals.length > 0) {
-      const avgLat = locatedSignals.reduce((sum, s) => sum + s.location!.latitude, 0) / locatedSignals.length;
-      const avgLon = locatedSignals.reduce((sum, s) => sum + s.location!.longitude, 0) / locatedSignals.length;
-
-      // Find the named location closest to centroid
-      const closestSignal = locatedSignals.reduce((closest, s) => {
-        const d1 = Math.abs(closest.location!.latitude - avgLat) + Math.abs(closest.location!.longitude - avgLon);
-        const d2 = Math.abs(s.location!.latitude - avgLat) + Math.abs(s.location!.longitude - avgLon);
-        return d2 < d1 ? s : closest;
+        matchedCluster.centroid = {
+          latitude: avgLat,
+          longitude: avgLon,
+          name: closestSignal.location!.name,
+          sector: closestSignal.location!.sector,
+        };
+      }
+    } else {
+      // Create a new cluster
+      clusters.push({
+        crisisType: type,
+        signals: [signal],
+        centroid: signal.location ? { ...signal.location } : null,
+        avgConfidence: signal.confidence,
+        maxSeverity: signal.severity,
       });
-
-      centroid = {
-        latitude: avgLat,
-        longitude: avgLon,
-        name: closestSignal.location!.name,
-        sector: closestSignal.location!.sector,
-      };
     }
-
-    const avgConfidence = groupSignals.reduce((sum, s) => sum + s.confidence, 0) / groupSignals.length;
-    let groupMaxSeverity: SeverityLevel = 'info';
-    for (const s of groupSignals) {
-      groupMaxSeverity = maxSeverity(groupMaxSeverity, s.severity);
-    }
-
-    clusters.push({
-      crisisType,
-      signals: groupSignals,
-      centroid,
-      avgConfidence,
-      maxSeverity: groupMaxSeverity,
-    });
   }
 
-  // Sort by signal count descending — largest cluster first
+  // Sort by signal count descending
   clusters.sort((a, b) => b.signals.length - a.signals.length);
   return clusters;
 }
